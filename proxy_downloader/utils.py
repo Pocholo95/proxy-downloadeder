@@ -20,6 +20,13 @@ def normalize_proxy(line):
     return f"{scheme}://{m.group('host')}:{m.group('port')}"
 
 
+def folder_dir_name(folder_id):
+    """Directory name for a remote folder id. Bunkr ids look like
+    "bunkr.si:abc", which Windows rejects; elsewhere the id is kept as is so
+    folders downloaded by earlier versions are still found."""
+    return sanitize_filename(folder_id) if os.name == "nt" else folder_id
+
+
 def sanitize_filename(name, max_len=150):
     if not name:
         return "download.bin"

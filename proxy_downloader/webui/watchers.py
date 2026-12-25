@@ -23,7 +23,7 @@ from pathlib import Path
 
 from ..core import registry
 from ..ui import console
-from ..utils import sanitize_filename
+from ..utils import folder_dir_name, sanitize_filename
 from . import download_history
 
 DEFAULT_INTERVAL_HOURS = 24
@@ -297,7 +297,7 @@ class WatcherManager:
         history = download_history.snapshot(self.state_dir)
         # A user-chosen name (dir_name) replaces the raw album id as the
         # subfolder; watchers made before names existed have neither key.
-        sub_dir = Path(w["output_dir"]) / (w.get("dir_name") or w["folder_id"])
+        sub_dir = Path(w["output_dir"]) / (w.get("dir_name") or folder_dir_name(w["folder_id"]))
         new = []
         for fid, fname in files:
             if download_history.snapshot_key(provider.name, fid) in history:

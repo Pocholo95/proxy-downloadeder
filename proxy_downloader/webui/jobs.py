@@ -16,7 +16,8 @@ Job history (including logs) is persisted to state_dir/jobs.json after every
 meaningful state change, so it survives container restarts/redeploys — any
 job still mid-flight when the process died is reconciled to "error" on the
 next load, since the worker thread that owned it is gone (the partial .part
-file on disk is untouched, so retrying/resubmitting just resumes it).
+file on disk is untouched, so retrying/resubmitting just resumes it). Jobs that
+were still waiting in the queue are simply queued again.
 """
 import json
 import re
@@ -123,6 +124,12 @@ class Job:
         # to a real download instead of holding again.
         self.hold = hold
         self.error = None
+        # Links that couldn't be read while resolving (a folder whose site
+        # answered with an error, an unknown line...). Kept apart from
+        # `error` so one bad line doesn't stop the rest of the batch, and so
+        # retry_job() knows the job has to be resolved again.
+        self.unresolved = []
+        self.already_complete = False   # a folder whose files are all on disk already
         self.created_at = time.time()
         self.started_at = None
         self.finished_at = None
@@ -153,6 +160,7 @@ class Job:
                 "speed": self.speed,
                 "status": self.status,
                 "error": self.error,
+                "unresolved": list(self.unresolved),
                 "created_at": self.created_at,
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
@@ -163,6 +171,7 @@ class Job:
     def to_persist_dict(self):
         d = self.to_dict()
         d["log"] = list(self.log_lines)
+        d["hold"] = self.hold
         return d
 
     @classmethod
@@ -171,6 +180,8 @@ class Job:
                    data.get("proxy_mode", "auto"), data.get("speed") or MIN_SPEED_KB)
         job.status = data.get("status", "error")
         job.error = data.get("error")
+        job.hold = bool(data.get("hold"))
+        job.unresolved = data.get("unresolved") or []
         job.created_at = data.get("created_at") or time.time()
         job.started_at = data.get("started_at")
         job.finished_at = data.get("finished_at")
@@ -273,7 +284,14 @@ class JobManager:
                 # "queued" -- never failed, so nothing in the UI could
                 # retry them. Repair those into proper failed items.
                 _fail_stranded_items(job)
-            if job.status in INFLIGHT_STATUSES:
+            if job.status == "queued":
+                # Never started: put it back in the queue instead of failing
+                # it. Items are only there for a retry/preset job; anything
+                # else gets resolved from its link as usual.
+                if job.items:
+                    self._preset_items[job.id] = job.items
+                self._queue.put(job.id)
+            elif job.status in INFLIGHT_STATUSES:
                 msg = "Interrumpido (el servidor se reinició)"
                 job.status = "error"
                 job.error = f"{job.error}; {msg}" if job.error else msg
@@ -348,6 +366,7 @@ class JobManager:
         for _p, _fid, _fname, dest in entries:
             Path(dest).mkdir(parents=True, exist_ok=True)
         preset = [self._mk_item(p, fid, fname, dest) for p, fid, fname, dest in entries]
+        job.items = preset  # persisted, so a restart while queued doesn't lose them
         with self._meta_lock:
             self.jobs[job_id] = job
             self.order.append(job_id)
@@ -413,6 +432,9 @@ class JobManager:
             if job.status in ("queued", "held"):
                 job.status = "cancelled"
                 job.finished_at = time.time()
+                for it in job.items:
+                    if it["status"] == "queued":
+                        it["status"] = "cancelled"
             elif job.status in ("resolving", "fetching_proxies", "running"):
                 job.cancel_event.set()
                 job.status = "cancelling"
@@ -529,17 +551,25 @@ class JobManager:
                         any_retried = True
                         continue
                 new_items.append(it)
-            if not any_retried:
+            # Nothing to retry file by file, but the link itself was never
+            # (fully) read: resolve it again. Files already downloaded are
+            # skipped through download_history, not fetched twice.
+            resolve_again = item_index is None and (not src.items or bool(src.unresolved))
+            if not any_retried and not resolve_again:
                 raise ValueError("No hay items fallidos para reintentar")
 
-            src.items = new_items
+            src.items = [] if resolve_again else new_items
+            src.unresolved = []
             src.status = "queued"
             src.error = None
             src.finished_at = None
             src.cancel_event.clear()
 
         with self._meta_lock:
-            self._preset_items[src.id] = new_items
+            if resolve_again:
+                self._preset_items.pop(src.id, None)
+            else:
+                self._preset_items[src.id] = new_items
         self._persist()
         self._queue.put(src.id)
         return src
@@ -611,7 +641,9 @@ class JobManager:
             if not job:
                 continue
             with job.lock:
-                if job.status == "cancelled":
+                # Cancelled meanwhile, or a stale duplicate entry (cancelled
+                # and retried before the first one was picked up).
+                if job.status != "queued":
                     continue
                 job.status = "resolving"
                 job.started_at = time.time()
@@ -640,16 +672,25 @@ class JobManager:
 
             with job.lock:
                 job.items = items
+                if job.unresolved:
+                    job.error = "No se pudo leer: " + ", ".join(job.unresolved)
             self._persist()
             if not items:
                 with job.lock:
-                    job.status = "error"
-                    job.error = job.error or "No se encontraron archivos para descargar"
+                    if job.cancel_event.is_set():
+                        job.status = "cancelled"
+                    elif job.already_complete and not job.error:
+                        job.status = "done"
+                    else:
+                        job.status = "error"
+                        job.error = job.error or "No se encontraron archivos para descargar"
                     job.finished_at = time.time()
                 self._persist()
                 return
 
-            if job.hold:
+            # A cancel that arrived while resolving wins over the hold: it
+            # falls through to the main loop, which marks everything cancelled.
+            if job.hold and not job.cancel_event.is_set():
                 with job.lock:
                     job.status = "held"
                     job.hold = False
@@ -724,7 +765,7 @@ class JobManager:
                             # redownload/omitir choice (see resolve_item()) shouldn't
                             # make the whole job read as a clean "done".
                             failed = sum(1 for it in job.items if it["status"] in ("failed", "needs_confirm"))
-                            job.status = "done" if failed == 0 else "done_with_errors"
+                            job.status = "done" if failed == 0 and not job.unresolved else "done_with_errors"
                         job.finished_at = time.time()
                         break
                 # Direct items process first within this same run (stable sort:
@@ -895,6 +936,25 @@ class JobManager:
             item["status"] = "needs_confirm"
             item["message"] = "Se descargó antes pero el archivo ya no está — ¿descargar de nuevo?"
 
+    def _folder_items(self, job, provider, folder_id, out_dir, link):
+        """Items of one folder/album. A folder that can't be read is noted in
+        job.unresolved instead of raising, so the rest of a batch still runs."""
+        try:
+            raw_items, sub_dir = _resolve_folder_jobs(provider, folder_id, out_dir)
+        except Exception as e:
+            job.log(f"⚠  No se pudo leer {link}: {type(e).__name__}: {e}")
+            job.unresolved.append(link)
+            return []
+        if not raw_items:
+            # _resolve_folder_jobs() only hands back a subfolder once the
+            # site listed files, so an empty result there means "all of them
+            # are already on disk" rather than "couldn't read it".
+            if sub_dir != out_dir:
+                job.already_complete = True
+            else:
+                job.unresolved.append(link)
+        return [self._mk_item(p, fid, fname, dest) for p, fid, fname, _orig, dest in raw_items]
+
     def _build_items(self, job):
         out_dir = Path(job.output_dir)
         value = job.raw_input
@@ -917,9 +977,7 @@ class JobManager:
                 job.error = "No se reconoce el sitio para esa carpeta"
                 return items
             folder_id = provider.extract_folder_id(value) or value.strip()
-            raw_items, _sub_dir = _resolve_folder_jobs(provider, folder_id, out_dir)
-            for p, fid, fname, _orig, dest in raw_items:
-                items.append(self._mk_item(p, fid, fname, dest))
+            items.extend(self._folder_items(job, provider, folder_id, out_dir, value))
 
         elif job.kind == "auto":
             # Same precedence as the CLI's interactive/batch auto-detect:
@@ -930,9 +988,7 @@ class JobManager:
                 return items
             folder_id = provider.extract_folder_id(value)
             if folder_id:
-                raw_items, _sub_dir = _resolve_folder_jobs(provider, folder_id, out_dir)
-                for p, fid, fname, _orig, dest in raw_items:
-                    items.append(self._mk_item(p, fid, fname, dest))
+                items.extend(self._folder_items(job, provider, folder_id, out_dir, value))
             else:
                 fid = provider.extract_file_id(value)
                 if not fid:
@@ -958,9 +1014,7 @@ class JobManager:
                     continue
                 folder_id = provider.extract_folder_id(line)
                 if folder_id:
-                    raw_items, _ = _resolve_folder_jobs(provider, folder_id, current_dir)
-                    for p, fid, fname, _orig, dest in raw_items:
-                        items.append(self._mk_item(p, fid, fname, dest))
+                    items.extend(self._folder_items(job, provider, folder_id, current_dir, line))
                     continue
                 fid = provider.extract_file_id(line)
                 if fid:

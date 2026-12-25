@@ -21,7 +21,7 @@ from .config import MIN_SPEED_KB, MAX_CHECK_THREADS, CACHE_FILE
 from .core import registry
 from .core.downloader import download_file, download_direct, download_direct_requests
 from .ui import console
-from .utils import sanitize_filename, comment_batch_line
+from .utils import folder_dir_name, sanitize_filename, comment_batch_line
 
 
 def _ensure_config_files():
@@ -110,7 +110,7 @@ def _resolve_folder_jobs(provider, folder_id, output_dir):
         console.print("[red]✗ No files found in folder[/red]")
         return [], output_dir
 
-    sub_dir = output_dir / folder_id
+    sub_dir = output_dir / folder_dir_name(folder_id)
     sub_dir.mkdir(parents=True, exist_ok=True)
     console.print(f"[green]✓ {len(folder_files)} files found → {sub_dir}[/green]\n")
 

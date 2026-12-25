@@ -101,7 +101,7 @@ def api_list_history():
             e["size"] = None
         e["kind"] = files_api.media_kind(p.name) if p else None
         try:
-            e["rel_path"] = str(p.relative_to(out_root)) if p else None
+            e["rel_path"] = p.relative_to(out_root).as_posix() if p else None
         except ValueError:
             e["rel_path"] = None  # saved outside OUTPUT_DIR -- no preview route can reach it
     return jsonify(entries)
@@ -791,6 +791,15 @@ def api_cancel_ytdlp_job(job_id):
     if not ok:
         return jsonify({"error": "job not cancellable (already finished, or not found)"}), 409
     return jsonify({"ok": True})
+
+
+@app.post("/api/ytdlp/jobs/<job_id>/retry")
+def api_retry_ytdlp_job(job_id):
+    try:
+        job = ytdlp_manager.retry_job(job_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(job.to_dict()), 201
 
 
 @app.delete("/api/ytdlp/jobs/<job_id>")

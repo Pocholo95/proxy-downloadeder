@@ -241,6 +241,26 @@ class YtdlpManager:
         self._persist()
         return True
 
+    def retry_job(self, job_id):
+        """Re-queues a failed/cancelled video in place. yt-dlp resumes from
+        whatever partial file it left behind."""
+        job = self.jobs.get(job_id)
+        if not job:
+            raise ValueError("Job not found")
+        with job.lock:
+            if job.status not in ("error", "cancelled"):
+                raise ValueError("Solo se puede reintentar un video con error o cancelado")
+            job.status = "queued"
+            job.error = None
+            job.bytes_done = 0
+            job.speed_kb = 0
+            job.started_at = None
+            job.finished_at = None
+            job.cancel_event.clear()
+        self._persist()
+        self._queue.put(job.id)
+        return job
+
     def delete_job(self, job_id):
         with self._meta_lock:
             job = self.jobs.get(job_id)
@@ -271,7 +291,7 @@ class YtdlpManager:
             if not job:
                 continue
             with job.lock:
-                if job.status == "cancelled":
+                if job.status != "queued":
                     continue
                 job.status = "running"
                 job.started_at = time.time()

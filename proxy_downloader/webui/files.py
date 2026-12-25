@@ -73,7 +73,7 @@ def list_dir(root, rel):
             # before touching the file, so this is cheap for non-video entries.
             "optimizable": (not p.is_dir()) and video_optimize.needs_optimization(p),
         })
-    rel_norm = "" if target == root else str(target.relative_to(root))
+    rel_norm = "" if target == root else target.relative_to(root).as_posix()
     return rel_norm, entries
 
 
@@ -111,7 +111,7 @@ def mkdir_path(root, rel, name):
     if target.exists():
         raise FileExistsError(f'Ya existe algo llamado "{clean_name}" ahí')
     target.mkdir()
-    return str(target.relative_to(root)), clean_name
+    return target.relative_to(root).as_posix(), clean_name
 
 
 def move_path(root, rel, dest_rel):
@@ -133,11 +133,11 @@ def move_path(root, rel, dest_rel):
 
     new_target = dest_dir / target.name
     if new_target == target:
-        return str(target.relative_to(root)), target.name  # already there
+        return target.relative_to(root).as_posix(), target.name  # already there
     if new_target.exists():
         raise FileExistsError(f'Ya existe algo llamado "{target.name}" ahí')
     shutil.move(str(target), str(new_target))
-    return str(new_target.relative_to(root)), target.name
+    return new_target.relative_to(root).as_posix(), target.name
 
 
 def rename_path(root, rel, new_name):
@@ -167,12 +167,12 @@ def rename_path(root, rel, new_name):
 
     new_target = target.parent / clean_name
     if new_target == target:
-        return str(target.relative_to(root)), clean_name  # no-op, same name
+        return target.relative_to(root).as_posix(), clean_name  # no-op, same name
     if new_target.exists():
         raise FileExistsError(f'Ya existe algo llamado "{clean_name}" ahí')
 
     target.rename(new_target)
-    return str(new_target.relative_to(root)), clean_name
+    return new_target.relative_to(root).as_posix(), clean_name
 
 
 def prepare_preview(root, rel):
@@ -199,7 +199,7 @@ def prepare_download(root, rel):
 
     fd, tmp_path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
-    with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED) as zf:
         for f in target.rglob("*"):
             if f.is_file():
                 zf.write(f, f.relative_to(target))
