@@ -130,6 +130,7 @@ export function relPath(abs) {
   if (p === ROOT) return "";
   return p.startsWith(`${ROOT}/`) ? p.slice(ROOT.length + 1) : null;
 }
+export const rootPath = (rel) => join(ROOT, rel).replace(/\/$/, "");
 export const parentDir = (p) => String(p || "").replaceAll("\\", "/").split("/").slice(0, -1).join("/");
 export const filesHref = (rel) => `#/archivos${rel ? `/${rel.split("/").map(encodeURIComponent).join("/")}` : ""}`;
 
@@ -142,6 +143,7 @@ const PATHS = {
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
   sliders: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
   magnet: "M5 4v7a7 7 0 0 0 14 0V4h-5v7a2 2 0 0 1-4 0V4zM5 8h5M14 8h5",
+  info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v5M12 8h.01",
   x: "M6 6l12 12M18 6 6 18", retry: "M4 4v5h5M20 20v-5h-5M5.5 9a7 7 0 0 1 12.3-2.5M18.5 15a7 7 0 0 1-12.3 2.5",
   play: "M8 5v14l11-7z", trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", log: "M14 3v5h5M6 3h8l5 5v13H6zM9 13h6M9 17h6",
   link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
@@ -222,7 +224,40 @@ export function previewDialog(path, kind) {
   openDialog(path.split("/").pop(), html`<div class="preview">${media}</div>`, { wide: true });
 }
 
-export async function copy(text) {
+export function crumbs(p, link) {
+  const parts = p ? p.split("/") : [];
+  return html`${link("", "Descargas")}${parts.map((part, i) => html`<span aria-hidden="true">/</span>${link(parts.slice(0, i + 1).join("/"), part)}`)}`;
+}
+// Browses the downloads folder. Resolves to the chosen relative path, or null.
+export function pickFolder(title, start, ok, hide = []) {
+  return new Promise((resolve) => {
+    let at = "";
+    const dlg = openDialog(title, html`<nav class="crumbs" aria-label="Ruta"></nav><div class="picker"></div>
+      <footer><button type="button" class="btn quiet" data-act="mkdir">${icon("plus")}Nueva carpeta</button><span class="grow"></span>
+        <button type="button" class="btn" data-close>Volver</button><button type="submit" value="ok" class="btn primary">${ok}</button></footer>`);
+    const go = (to) => attempt(async () => {
+      const data = await api(`/api/files?path=${encodeURIComponent(to)}`);
+      at = to;
+      const dirs = data.entries.filter((e) => e.is_dir && !hide.includes(join(at, e.name)));
+      patch(dlg.querySelector(".crumbs"), crumbs(at, (p, label) => html`<button type="button" class="link" data-act="go" data-to="${p}">${label}</button>`));
+      patch(dlg.querySelector(".picker"), dirs.length
+        ? html`${dirs.map((d) => html`<button type="button" class="pick" data-act="go" data-to="${join(at, d.name)}">${icon("folder")}<span>${d.name}</span></button>`)}`
+        : html`<p class="muted">No hay subcarpetas aquí.</p>`);
+    });
+    onAct(dlg, {
+      go: (btn) => go(btn.dataset.to),
+      async mkdir() {
+        const name = await promptDialog("Nueva carpeta", "Nombre", "", "Crear");
+        if (name) await attempt(async () => go((await post("/api/files/mkdir", { path: at, name })).path));
+      },
+    });
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? at : null));
+    // The folder may not exist yet: it's created when something is saved in it.
+    go(start).then((found) => { if (!found && start) go(""); });
+  });
+}
+
+export async function copy(text, done = "Enlace copiado") {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -236,7 +271,7 @@ export async function copy(text) {
     ta.remove();
     if (!ok) return toast("No se pudo copiar el enlace", "error");
   }
-  toast("Enlace copiado");
+  toast(done);
 }
 
 // One click listener per view: data-act names the handler to run.

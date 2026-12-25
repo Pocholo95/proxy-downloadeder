@@ -1,6 +1,7 @@
 // Descargas: paste box on top, task list below.
 import { api, attempt, html, icon, onAct, patch, plural, post, toast } from "./core.js";
 import { refreshNow, store, taskList } from "./tasks.js";
+import { reviewTorrents } from "./torrents.js";
 
 const root = document.getElementById("view-descargas");
 root.innerHTML = String(html`
@@ -92,19 +93,27 @@ onAct(form, {
 
 const common = () => ({ output_dir: form.output.value.trim() || null, proxy_mode: form.proxy.value });
 
+// Torrents always wait on the server until their files and folder are chosen.
+// With "Al agregar" set to hold, they just stay there.
+function review(ids) {
+  if (!ids.length) return;
+  if (form.mode.value === "hold") toast(plural(ids.length, "torrent en espera", "torrents en espera"));
+  else reviewTorrents(ids);
+}
+
 async function addTorrentFiles(files) {
   const torrents = [...files].filter((f) => /\.torrent$/i.test(f.name));
   if (!torrents.length) return toast("Solo se pueden abrir archivos .torrent", "error");
   if (form.mode.value === "watch") return toast("Un torrent no se puede vigilar. Cambia la opción Al agregar", "error");
-  let added = 0;
+  const added = [];
   for (const file of torrents) {
     const fd = new FormData();
     fd.append("file", file);
-    fd.append("hold", String(form.mode.value === "hold"));
+    fd.append("hold", "true");
     for (const [k, v] of Object.entries(common())) if (v) fd.append(k, v);
-    if (await attempt(() => post("/api/torrents/jobs", fd))) added += 1;
+    await attempt(async () => added.push((await post("/api/torrents/jobs", fd)).id));
   }
-  if (added) toast(plural(added, "torrent agregado", "torrents agregados"));
+  review(added);
   refreshNow();
 }
 $("torrent-input").addEventListener("change", async (e) => {
@@ -151,9 +160,11 @@ async function addDownloads() {
     failed.push(...result.unsupported.filter((l) => !isUrl(l)).map((l) => [l, "no es un enlace válido"]));
   }
   const send = async (api, url, extra) => {
-    try { await post(api, { ...common(), folder: folderOf.get(url), url, ...extra }); } catch (err) { failed.push([url, err.message]); }
+    try { return await post(api, { ...common(), folder: folderOf.get(url), url, ...extra }); } catch (err) { failed.push([url, err.message]); return null; }
   };
-  for (const url of links.filter(isTorrent)) await send("/api/torrents/jobs", url, { hold: form.mode.value === "hold" });
+  const torrents = [];
+  for (const url of links.filter(isTorrent)) torrents.push(await send("/api/torrents/jobs", url, { hold: true }));
+  review(torrents.filter(Boolean).map((j) => j.id));
   for (const url of videos) await send("/api/ytdlp/jobs", url);
   return failed;
 }

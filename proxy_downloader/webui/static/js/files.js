@@ -1,7 +1,7 @@
 // Archivos: browser for the downloads folder.
 import {
-  api, attempt, bytes, confirmDialog, del, filesHref, html, icon, iconBtn, join, onAct,
-  openDialog, patch, plural, post, previewDialog, promptDialog, toast, when,
+  api, attempt, bytes, confirmDialog, crumbs, del, filesHref, html, icon, iconBtn, join, onAct,
+  openDialog, patch, pickFolder, plural, post, previewDialog, promptDialog, toast, when,
 } from "./core.js";
 import { uploadThese } from "./uploads.js";
 
@@ -21,10 +21,6 @@ let entries = [];
 let state = "loading";
 const base = (p) => p.split("/").pop();
 
-function crumbs(p, link) {
-  const parts = p ? p.split("/") : [];
-  return html`${link("", "Descargas")}${parts.map((part, i) => html`<span aria-hidden="true">/</span>${link(parts.slice(0, i + 1).join("/"), part)}`)}`;
-}
 const visible = () => entries.filter((e) => e.name.toLowerCase().includes(search.value.trim().toLowerCase()));
 
 function row(e) {
@@ -117,27 +113,10 @@ async function removePaths(paths) {
   }
 }
 
-function movePaths(paths) {
-  let dest = path;
-  const dlg = openDialog(paths.length === 1 ? `Mover "${base(paths[0])}"` : `Mover ${plural(paths.length, "elemento", "elementos")}`,
-    html`<nav class="crumbs"></nav><div class="picker"></div>
-      <footer><button type="button" class="btn" data-close>Volver</button><button type="submit" value="ok" class="btn primary">Mover aquí</button></footer>`);
-  const go = async (to) => {
-    await attempt(async () => {
-      const data = await api(`/api/files?path=${encodeURIComponent(to)}`);
-      dest = to;
-      const dirs = data.entries.filter((e) => e.is_dir && !paths.includes(join(dest, e.name)));
-      patch(dlg.querySelector(".crumbs"), crumbs(dest, (p, label) => html`<button type="button" class="link" data-act="go" data-to="${p}">${label}</button>`));
-      patch(dlg.querySelector(".picker"), dirs.length
-        ? html`${dirs.map((d) => html`<button type="button" class="pick" data-act="go" data-to="${join(dest, d.name)}">${icon("folder")}<span>${d.name}</span></button>`)}`
-        : html`<p class="muted">No hay subcarpetas aquí.</p>`);
-    });
-  };
-  onAct(dlg, { go: (btn) => go(btn.dataset.to) });
-  dlg.addEventListener("close", () => {
-    if (dlg.returnValue === "ok") each(paths, (p) => post("/api/files/move", { path: p, dest }), "Movido");
-  });
-  go(path);
+async function movePaths(paths) {
+  const title = paths.length === 1 ? `Mover "${base(paths[0])}"` : `Mover ${plural(paths.length, "elemento", "elementos")}`;
+  const dest = await pickFolder(title, path, "Mover aquí", paths);
+  if (dest != null) each(paths, (p) => post("/api/files/move", { path: p, dest }), "Movido");
 }
 
 export function newName(name, index, o) {

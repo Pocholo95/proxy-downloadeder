@@ -878,6 +878,15 @@ def api_create_torrent_job():
     return jsonify(job.to_dict()), 201
 
 
+@app.get("/api/torrents/jobs/<job_id>")
+def api_get_torrent_job(job_id):
+    """Files, peers and metadata. ?dir= asks for the free space there."""
+    try:
+        return jsonify(torrent_manager.details(job_id, request.args.get("dir")))
+    except KeyError:
+        return jsonify({"error": "not found"}), 404
+
+
 @app.get("/api/torrents/jobs/<job_id>/log")
 def api_get_torrent_job_log(job_id):
     job = torrent_manager.get(job_id)
@@ -888,9 +897,14 @@ def api_get_torrent_job_log(job_id):
 
 @app.post("/api/torrents/jobs/<job_id>/<any(start, retry):action>")
 def api_requeue_torrent_job(job_id, action):
+    """start takes {"files": [1-based indexes], "output_dir"}, both optional."""
+    data = request.get_json(silent=True) or {}
     try:
-        job = torrent_manager.start_job(job_id) if action == "start" else torrent_manager.retry_job(job_id)
-    except ValueError as e:
+        if action == "start":
+            job = torrent_manager.start_job(job_id, data.get("files"), data.get("output_dir"))
+        else:
+            job = torrent_manager.retry_job(job_id)
+    except (ValueError, TorrentError) as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(job.to_dict())
 
@@ -904,8 +918,10 @@ def api_cancel_torrent_job(job_id):
 
 @app.delete("/api/torrents/jobs/<job_id>")
 def api_delete_torrent_job(job_id):
+    """{"discard": true} also stops it if it's running."""
+    discard = (request.get_json(silent=True) or {}).get("discard")
     try:
-        ok = torrent_manager.delete_job(job_id)
+        ok = torrent_manager.discard(job_id) if discard else torrent_manager.delete_job(job_id)
     except ValueError as e:
         return jsonify({"error": str(e)}), 409
     if not ok:

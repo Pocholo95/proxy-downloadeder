@@ -5,6 +5,7 @@ import {
   api, attempt, bytes, confirmDialog, copy, del, eta, filesHref, html, icon, iconBtn, join,
   onAct, openDialog, parentDir, patch, plural, post, relPath, speed,
 } from "./core.js";
+import { reviewTorrents, torrentDetails } from "./torrents.js";
 
 const GROUP_OF = {
   queued: "queued", held: "held", done: "done",
@@ -12,7 +13,7 @@ const GROUP_OF = {
 }; // anything else is in progress
 const STATUS_TEXT = {
   queued: "En cola", resolving: "Buscando archivos", held: "En espera", fetching_proxies: "Buscando proxies",
-  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", cancelling: "Cancelando",
+  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", cancelling: "Cancelando",
   done: "Listo", done_with_errors: "Terminó con fallos", error: "Falló", failed: "Falló",
   cancelled: "Cancelado", skipped: "Ya lo tenías", needs_confirm: "Falta el archivo",
 };
@@ -73,11 +74,18 @@ function fromTorrent(job) {
     uid: `bt:${job.id}`, id: job.id, api: "/api/torrents/jobs", engine: "torrent",
     name: job.name || job.source, sites: ["torrent"],
     total: job.total, done: job.bytes_done, speed: job.speed_kb,
-    status: job.status, msg: job.error, created: job.created_at,
+    status: job.verifying ? "verifying" : job.status, msg: job.error, created: job.created_at,
     notes: [
-      job.multi ? plural(job.file_count, "archivo", "archivos") : null,
-      job.status === "running" ? (job.peers ? plural(job.peers, "par conectado", "pares conectados") : "Buscando pares") : null,
+      job.file_count < job.all_files ? `${job.file_count} de ${job.all_files} archivos` : job.multi ? plural(job.file_count, "archivo", "archivos") : null,
+      ["running", "metadata"].includes(job.status) && !job.verifying
+        ? (job.peers ? `${plural(job.seeds, "seed", "seeds")}, ${plural(Math.max(0, job.peers - job.seeds), "peer", "peers")}` : "Buscando peers") : null,
     ],
+    extra: [
+      job.status === "running" && job.up_kb ? `sube ${speed(job.up_kb)}` : null,
+      job.uploaded ? `${bytes(job.uploaded)} subidos (ratio ${(job.uploaded / (job.bytes_done || 1)).toFixed(2)})` : null,
+    ],
+    canChoose: job.all_files > 0 && ["held", "error", "cancelled"].includes(job.status)
+      || job.status === "done" && job.file_count < job.all_files,
     canRetry: ["error", "cancelled"].includes(job.status), canStart: job.status === "held", hasLog: true,
     link: job.source, folder: dir != null && job.multi ? join(dir, job.name) : dir,
   };
@@ -239,6 +247,7 @@ function card(t, open) {
     t.total && pending && live ? `${bytes(t.done)} descargados` : t.total ? (live || (t.done && t.done < t.total) ? `${bytes(t.done)} de ${bytes(t.total)}` : bytes(t.total)) : null,
     live && t.speed ? speed(t.speed) : null,
     live && left ? `faltan ${left}` : null,
+    ...(t.extra || []),
   ].filter(Boolean);
   const cancellable = t.engine !== "upload" && ["active", "queued"].includes(group) && t.status !== "cancelling";
   return html`<li class="task ${group}" data-key="${t.uid}" data-uid="${t.uid}">
@@ -255,9 +264,11 @@ function card(t, open) {
       <div class="acts">
         ${t.confirmItem != null ? confirmBtns(t.confirmItem) : ""}
         ${t.canStart ? html`<button type="button" class="btn small primary" data-act="start">Iniciar</button>` : ""}
+        ${t.canChoose ? html`<button type="button" class="btn small ${group === "done" ? "quiet" : ""}" data-act="choose">Elegir archivos</button>` : ""}
         ${t.canRetry ? html`<button type="button" class="btn small" data-act="retry">${icon("retry")}Reintentar</button>` : ""}
         ${group === "done" && t.folder != null && t.engine !== "upload" ? html`<a class="btn small quiet" href="${filesHref(t.folder)}">Ver en Archivos</a>` : ""}
         ${t.link ? iconBtn("copy", "link", "Copiar enlace") : t.links?.length ? html`<button type="button" class="btn small quiet" data-act="copy">Copiar enlaces</button>` : ""}
+        ${t.engine === "torrent" ? iconBtn("details", "info", "Detalles: archivos, peers y trackers") : ""}
         ${t.hasLog ? iconBtn("log", "log", "Ver registro") : ""}
         ${cancellable ? iconBtn("cancel", "x", "Cancelar") : ""}
         ${["review", "held", "done"].includes(group) ? iconBtn("remove", "trash", "Quitar de la lista") : ""}
@@ -369,6 +380,8 @@ export function taskList(root, source, emptyText) {
     copy: (btn) => { const t = find(btn); if (t) copy(t.link || t.links.join("\n")); },
     "copy-child": (btn) => copy(btn.dataset.link),
     log: (btn) => { const t = find(btn); if (t) showLog(t); },
+    details: (btn) => { const t = find(btn); if (t) torrentDetails(t.id); },
+    choose: (btn) => { const t = find(btn); if (t) reviewTorrents([t.id]); },
     start: act(start), retry: act(retry), cancel: act(cancel), remove: act(remove),
     redownload: resolve("redownload"), skip: resolve("skip"),
     "retry-child": act((t, btn) => (btn.dataset.job

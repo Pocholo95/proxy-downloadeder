@@ -667,11 +667,14 @@ En la caja de Descargas se pegan enlaces magnet o de un `.torrent`; el botón
 "Abrir .torrent" (o arrastrarlo a la caja) sube el archivo. Los baja aria2, con
 hasta 3 a la vez, y se pueden dejar en espera, cancelar y reanudar.
 
+Al agregar uno se abre una ventana para elegir archivos y carpeta, con el
+tamaño y el espacio libre; un magnet primero busca su lista de archivos. El
+botón de detalles muestra seeds, peers, subida, avance por archivo y trackers.
+
 - **Usan tu IP real**, visible para los demás pares. Con el proxy en "Usar
   siempre" se rechazan, en vez de ignorar esa opción.
 - Al completarse no se siguen compartiendo; mientras bajan, sí se sube a otros.
 - Tras 10 minutos sin actividad fallan, conservando lo descargado.
-- Se baja el torrent entero, no se eligen archivos sueltos.
 - No hace falta abrir puertos: sin ellos solo hay menos pares disponibles.
 
 ## Tests
