@@ -11,6 +11,12 @@ Descargas at all instead of a daily row of skipped items. Files that failed
 last time were never recorded in history, so they're retried automatically
 on the next check.
 
+What each check discovered is kept in the watcher's `batches` (newest first:
+{at, initial, count, job_id, files: [{id, name}]}), so a later check without
+news doesn't erase it. `known` holds the file names of the last listing: only
+a name that wasn't there is a discovery; one that was and still isn't
+downloaded is a retry. The very first listing is the `initial` batch.
+
 One scheduler thread walks the watchers every SCHEDULER_TICK seconds; a
 "check now" just wakes it early.
 """
@@ -36,6 +42,37 @@ STARTUP_DELAY = 10
 # permanently dead album isn't hammered forever.
 ERROR_RETRY_SECONDS = 3600
 ERROR_RETRY_STREAK = 5
+MAX_BATCHES = 50
+MAX_BATCH_FILES = 200
+
+
+def _sub_dir(w):
+    # A user-chosen name (dir_name) replaces the raw album id as the
+    # subfolder; watchers made before names existed have neither key.
+    return Path(w["output_dir"]) / (w.get("dir_name") or folder_dir_name(w["folder_id"]))
+
+
+def _batch(at, files, initial=False, job_id=None):
+    return {"at": at, "initial": initial, "count": len(files), "job_id": job_id, "files": files[:MAX_BATCH_FILES]}
+
+
+def _batches_from_history(w, history):
+    """Past discoveries of a watcher that predates `batches`, rebuilt from
+    when its files were downloaded: a long enough gap starts another batch,
+    and the oldest one is the initial download."""
+    folder = _sub_dir(w)
+    files = sorted((e["recorded_at"], e["file_id"], Path(e["path"]).name) for e in history
+                   if e["site"] == w["site"] and e.get("path") and e.get("recorded_at")
+                   and Path(e["path"]).parent == folder)
+    gap = min(w["interval_hours"] / 2, 6) * 3600
+    groups = []
+    for at, fid, name in files:
+        if not groups or at - groups[-1][-1][0] > gap:
+            groups.append([])
+        groups[-1].append((at, fid, name))
+    out = [_batch(g[0][0], [{"id": fid, "name": name} for _, fid, name in g], initial=i == 0)
+           for i, g in enumerate(groups)]
+    return out[::-1][:MAX_BATCHES]
 
 
 def _validate_interval(hours):
@@ -68,6 +105,13 @@ class WatcherManager:
                     self._watchers[w["id"]] = w
         except Exception:
             pass
+        old = [w for w in self._watchers.values() if "batches" not in w]
+        if old:
+            history = download_history.list_all(self.state_dir)
+            for w in old:
+                w["batches"] = _batches_from_history(w, history)
+                w["known"] = [] if w["batches"] or w.get("remote_count") else None
+            self._save_locked()
 
     def _save_locked(self):
         try:
@@ -86,9 +130,39 @@ class WatcherManager:
             job = self.jobs.get(w.get("last_job_id")) if w.get("last_job_id") else None
             w["checking"] = w["id"] in self._checking
             w["job_status"] = job.status if job else None
+            w["folder"] = str(_sub_dir(w))
+            w.pop("known")
+            batches = w.pop("batches")
+            found = [b for b in batches if not b["initial"]]
+            w["latest"] = {"at": found[0]["at"], "count": found[0]["count"],
+                           "names": [f["name"] for f in found[0]["files"][:3]]} if found else None
+            w["initial_count"] = next((b["count"] for b in batches if b["initial"]), None)
             out.append(w)
         out.sort(key=lambda w: w["created_at"], reverse=True)
         return out
+
+    def finds(self, wid):
+        """The watcher's batches, each file with what became of it: "done"
+        (plus its path), "gone" (downloaded, no longer on disk), the status
+        of its download while that job is listed, or "missing"."""
+        with self._lock:
+            w = self._watchers.get(wid)
+            if not w:
+                raise ValueError("Watcher no encontrado")
+            site, folder = w["site"], _sub_dir(w)
+            batches = [dict(b) for b in w["batches"]]
+        history = download_history.snapshot(self.state_dir)
+        for b in batches:
+            job = self.jobs.get(b["job_id"]) if b.get("job_id") else None
+            items = {it["file_id"]: it["status"] for it in job.to_dict()["items"]} if job else {}
+            files = []
+            for f in b["files"]:
+                recorded = history.get(download_history.snapshot_key(site, f["id"]))
+                path = Path(recorded) if recorded else folder / sanitize_filename(f["name"])
+                status = "done" if path.is_file() else "gone" if recorded else items.get(f["id"], "missing")
+                files.append({"name": f["name"], "status": status, "path": str(path) if status == "done" else None})
+            b["files"] = files
+        return batches
 
     def add(self, url, interval_hours=DEFAULT_INTERVAL_HOURS, output_dir=None, name=None):
         url = (url or "").strip()
@@ -131,6 +205,10 @@ class WatcherManager:
                 "remote_count": 0,
                 "error_streak": 0,
                 "last_job_id": None,
+                "retrying": 0,
+                "quiet_checks": 0,
+                "known": None,
+                "batches": [],
             }
             self._watchers[wid] = w
             self._save_locked()
@@ -247,13 +325,11 @@ class WatcherManager:
             self._checking.discard(wid)
 
         job_id = w.get("last_job_id")
-        new_count = 0
         error = result.get("error")
         if not error and result["new"]:
             try:
                 job = self.jobs.create_preset_job(w["url"], w["output_dir"], result["new"])
                 job_id = job.id
-                new_count = len(result["new"])
             except Exception as e:
                 error = f"No se pudo crear la descarga: {e}"
 
@@ -274,13 +350,25 @@ class WatcherManager:
                 cur["last_status"] = "ok"
                 cur["last_error"] = None
                 cur["error_streak"] = 0
-                cur["last_new"] = new_count
+                self._record_locked(cur, result, now, job_id)
                 cur["remote_count"] = result["total"]
                 cur["next_check"] = now + cur["interval_hours"] * 3600
             self._save_locked()
 
+    @staticmethod
+    def _record_locked(w, result, now, job_id):
+        initial = w["known"] is None
+        known = set(w["known"] or [])
+        found = [{"id": fid, "name": name} for _p, fid, name, _dest in result["new"] if name not in known]
+        w["last_new"] = 0 if initial else len(found)
+        w["retrying"] = len(result["new"]) - len(found)
+        w["quiet_checks"] = 0 if found else w.get("quiet_checks", 0) + 1
+        w["known"] = result["names"]
+        if found:
+            w["batches"] = [_batch(now, found, initial, job_id), *w["batches"]][:MAX_BATCHES]
+
     def _resolve_new(self, w):
-        """Lists the folder and returns {"total": n, "new": [(provider,
+        """Lists the folder and returns {"total": n, "names": [...], "new": [(provider,
         file_id, name, dest_dir), ...]} -- or {"error": msg} if the listing
         came back empty (resolve_folder() swallows its own errors and just
         returns [], so an empty album, a deleted one and a broken site are
@@ -295,9 +383,7 @@ class WatcherManager:
             return {"error": "No se pudieron leer archivos de la carpeta (vacía, borrada o el sitio falló)"}
 
         history = download_history.snapshot(self.state_dir)
-        # A user-chosen name (dir_name) replaces the raw album id as the
-        # subfolder; watchers made before names existed have neither key.
-        sub_dir = Path(w["output_dir"]) / (w.get("dir_name") or folder_dir_name(w["folder_id"]))
+        sub_dir = _sub_dir(w)
         new = []
         for fid, fname in files:
             if download_history.snapshot_key(provider.name, fid) in history:
@@ -305,4 +391,4 @@ class WatcherManager:
             if (sub_dir / sanitize_filename(fname)).exists():
                 continue
             new.append((provider, fid, fname, sub_dir))
-        return {"total": len(files), "new": new}
+        return {"total": len(files), "names": [fname for _fid, fname in files], "new": new}

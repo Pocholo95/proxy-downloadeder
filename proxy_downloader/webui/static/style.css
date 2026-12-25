@@ -185,6 +185,17 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .watch-form { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 110px auto; align-items: end; margin-bottom: 20px; }
 .every { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .9rem; margin-right: 6px; }
 .every input { width: 64px; min-height: 34px; padding: 4px 8px; }
+.tag { padding: 1px 8px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: .78rem; font-weight: 650; }
+.news { margin: 8px 0 0 46px; }
+.news p:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .93rem; }
+.watch-detail { margin: 12px 0 0 46px; display: grid; gap: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.batch h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-bottom: 2px; }
+.batch h3 .muted { font-weight: 400; font-size: .9rem; }
+.find { display: flex; align-items: center; gap: 12px; }
+.find .file-name { min-height: 36px; }
+.find-status { margin-left: auto; font-size: .87rem; text-align: right; }
+.watch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) 210px 250px; gap: 16px; align-items: center; }
 .setting .field { gap: 3px; }
 .source-form { margin-top: 16px; }
@@ -238,6 +249,10 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
   .file, .file.history { grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 12px; }
   .file.history { grid-template-columns: minmax(0, 1fr) auto; }
   .file .acts { grid-column: 1 / -1; }
+  .news, .watch-detail { margin-left: 0; }
+  .find { flex-wrap: wrap; }
+  .find .file-name { max-width: calc(100% - 24px); }
+  .find-status { flex-basis: 100%; margin: -6px 0 4px 24px; text-align: left; }
   .watch-form { grid-template-columns: 1fr 1fr; }
   .watch-form .wide { grid-column: 1 / -1; }
   .watch-form .btn { grid-column: 1 / -1; }

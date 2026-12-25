@@ -16,7 +16,7 @@ let current = null;
 
 function drawHeader() {
   const busy = (list) => list.filter((t) => ["active", "queued"].includes(groupOf(t))).length;
-  const badge = { descargas: busy(store.downloads), subidas: busy(store.uploads) };
+  const badge = { descargas: busy(store.downloads), subidas: busy(store.uploads), vigiladas: watchers.unseen() };
   patch(document.getElementById("nav"), html`${Object.entries(VIEWS).map(([id, [ico, view]]) => html`
     <a href="#/${id}" data-key="${id}" ${id === current ? html`aria-current="page"` : ""}>${icon(ico)}<span>${view.title}</span>${badge[id] ? html`<b class="badge">${badge[id]}</b>` : ""}</a>`)}`);
   const rate = (list) => list.reduce((n, t) => n + (groupOf(t) === "active" ? t.speed : 0), 0);
@@ -38,6 +38,7 @@ function route() {
 }
 
 onTasks(() => {
+  watchers.poll(current === "vigiladas").then(drawHeader);
   drawHeader();
   VIEWS[current][1].update?.();
 });

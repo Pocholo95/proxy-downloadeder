@@ -256,6 +256,12 @@ sitio reconoce se prueban como video con yt-dlp. Debajo, las tareas se agrupan
 en En curso, Por revisar, En espera, En cola y Terminadas, con acciones por
 grupo. Una carpeta o lote es una sola fila que se despliega.
 
+En Vigiladas, cada carpeta muestra su último hallazgo aunque las revisiones
+siguientes no traigan nada, y al desplegarla, los anteriores con el estado de
+cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los
+previos a esta función se reconstruyen con el historial de descargas. Lo que
+llegó desde tu última visita sale como "Nuevo" y se cuenta en el menú.
+
 Interfaz web sobre el mismo motor de descarga: pegás una URL (o una carpeta,
 o un batch de varias líneas), elegís carpeta de salida y modo de proxy, y
 seguís el progreso de cada archivo desde el navegador. Corre siempre un

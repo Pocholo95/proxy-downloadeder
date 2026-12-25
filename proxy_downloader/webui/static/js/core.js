@@ -110,10 +110,15 @@ export function eta(secs) {
   if (secs < 60) return `${Math.ceil(secs)} s`;
   if (secs < 3600) return `${Math.round(secs / 60)} min`;
   const h = Math.floor(secs / 3600);
-  return h > 48 ? `${Math.round(h / 24)} días` : `${h} h ${Math.round((secs % 3600) / 60)} min`;
+  return h > 48 ? `${Math.round(h / 24)} días` : `${h} h ${Math.floor((secs % 3600) / 60)} min`;
 }
 export const when = (ts) =>
   ts ? new Date(ts * 1000).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) : "";
+export function ago(ts) {
+  const secs = Date.now() / 1000 - ts;
+  if (secs < 60) return "hace un momento";
+  return secs < 172800 ? `hace ${eta(secs)}` : `hace ${Math.floor(secs / 86400)} días`;
+}
 export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export const join = (dir, name) => (dir ? `${dir}/${name}` : name);
 

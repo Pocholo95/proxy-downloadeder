@@ -198,6 +198,17 @@ def api_check_watcher(wid):
     return jsonify({"ok": True})
 
 
+@app.get("/api/watchers/<wid>/finds")
+def api_watcher_finds(wid):
+    try:
+        batches = watcher_manager.finds(wid)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+    for f in (f for b in batches for f in b["files"]):
+        f["kind"] = files_api.media_kind(f["name"])
+    return jsonify(batches)
+
+
 @app.delete("/api/watchers/<wid>")
 def api_delete_watcher(wid):
     try:
