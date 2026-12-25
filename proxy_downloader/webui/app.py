@@ -382,14 +382,36 @@ def api_clear_finished():
 
 @app.get("/api/files")
 def api_list_files():
+    """?path=, plus ?q= to search below it or ?folders=1 for just its
+    subfolders."""
     rel = request.args.get("path", "")
+    query = request.args.get("q", "").strip()
     try:
+        if request.args.get("folders"):
+            return jsonify(files_api.list_folders(OUTPUT_DIR, rel))
+        if query:
+            found, truncated = files_api.search(OUTPUT_DIR, rel, query)
+            return jsonify({"path": rel, "entries": found, "truncated": truncated})
         rel_norm, entries = files_api.list_dir(OUTPUT_DIR, rel)
     except files_api.UnsafePath:
         return jsonify({"error": "invalid path"}), 400
     except (FileNotFoundError, NotADirectoryError):
         return jsonify({"error": "not found"}), 404
-    return jsonify({"path": rel_norm, "entries": entries})
+    return jsonify({"path": rel_norm, "entries": entries, "free": shutil.disk_usage(OUTPUT_DIR).free})
+
+
+@app.get("/api/files/thumb")
+def api_file_thumb():
+    try:
+        path = files_api.thumbnail(OUTPUT_DIR, request.args.get("path", ""), os.path.join(STATE_DIR, "thumbs"))
+    except files_api.UnsafePath:
+        return jsonify({"error": "invalid path"}), 400
+    except files_api.ThumbsBusy:
+        return jsonify({"error": "busy"}), 503
+    except (FileNotFoundError, ValueError):
+        return jsonify({"error": "not found"}), 404
+    # The address carries the file's date, so a new version is a new address.
+    return send_file(path, mimetype="image/jpeg", max_age=30 * 86400)
 
 
 @app.delete("/api/files")

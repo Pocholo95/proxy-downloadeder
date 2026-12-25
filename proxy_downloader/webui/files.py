@@ -5,9 +5,12 @@ Every path that comes in from a request is a string relative to `root`
 filesystem operation — that's what stops `../../etc/passwd`-style requests
 from ever touching anything outside the mounted downloads volume.
 """
+import hashlib
 import os
 import shutil
+import subprocess
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 
@@ -20,10 +23,20 @@ from . import video_optimize
 # Content-Disposition (rendered/played in-page) instead of forced download.
 VIDEO_EXTS = {".mp4", ".webm", ".ogv", ".mov", ".m4v", ".mkv", ".avi"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"}
+THUMB_WIDTH = 360
+THUMB_TIMEOUT = 20
+MAX_THUMBS = 5000
+MAX_SEARCH_RESULTS = 300
+# Each one runs ffmpeg and holds one of the server's few threads.
+_thumb_slots = threading.BoundedSemaphore(3)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 
 
 class UnsafePath(ValueError):
+    pass
+
+
+class ThumbsBusy(Exception):
     pass
 
 
@@ -51,6 +64,112 @@ def safe_path(root, rel):
     return target
 
 
+def _entry(p):
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    is_dir = p.is_dir()
+    return {
+        "name": p.name,
+        "is_dir": is_dir,
+        "size": None if is_dir else st.st_size,
+        "mtime": st.st_mtime,
+        "partial": p.suffix == ".part",
+        "kind": None if is_dir else media_kind(p.name),
+    }
+
+
+def _count_items(folder):
+    try:
+        with os.scandir(folder) as it:
+            return sum(1 for _ in it)
+    except OSError:
+        return None
+
+
+def list_folders(root, rel):
+    """Names of the subfolders, each with whether it has subfolders itself."""
+    target = safe_path(root, rel)
+    out = []
+    with os.scandir(target) as it:
+        for e in it:
+            if not e.is_dir():
+                continue
+            try:
+                with os.scandir(e.path) as inner:
+                    more = any(x.is_dir() for x in inner)
+            except OSError:
+                more = False
+            out.append({"name": e.name, "more": more})
+    return sorted(out, key=lambda d: d["name"].lower())
+
+
+def search(root, rel, query):
+    """Entries anywhere under `rel` whose name contains every word of
+    `query`, each with its path in "rel". Returns (entries, truncated)."""
+    target = safe_path(root, rel)
+    if not target.is_dir():
+        raise NotADirectoryError(str(target))
+    root = Path(root).resolve()
+    words = query.lower().split()
+    found = []
+    for folder, dirs, names in os.walk(target):  # doesn't follow links out
+        dirs.sort(key=str.lower)
+        for name in dirs + sorted(names, key=str.lower):
+            if not all(w in name.lower() for w in words):
+                continue
+            if len(found) >= MAX_SEARCH_RESULTS:
+                return found, True
+            path = Path(folder) / name
+            entry = _entry(path)
+            if entry:
+                found.append({**entry, "rel": path.relative_to(root).as_posix()})
+    return found, False
+
+
+def thumbnail(root, rel, cache_dir):
+    """Path of a small JPEG of a video or image, made with ffmpeg once per
+    version of the file. ValueError if there's nothing to show of it."""
+    path, kind = prepare_preview(root, rel)
+    if kind == "audio":
+        raise ValueError("Audio has no thumbnail")
+    st = path.stat()
+    key = hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+    cache_dir = Path(cache_dir)
+    out = cache_dir / f"{key}.jpg"
+    if out.exists():
+        return out
+    if not _thumb_slots.acquire(timeout=2):
+        raise ThumbsBusy()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache_dir / f"{key}.{threading.get_ident()}.tmp.jpg"
+        # A few seconds in, past the usual black opening; short videos have
+        # nothing there and fall back to the first frame.
+        for seek in (["-ss", "5"], []) if kind == "video" else ([],):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, "-i", str(path), "-frames:v", "1",
+                            "-vf", f"scale='min({THUMB_WIDTH},iw)':-2", "-q:v", "5", str(tmp)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=THUMB_TIMEOUT)
+            if tmp.exists() and tmp.stat().st_size:
+                tmp.replace(out)
+                _prune_thumbs(cache_dir)
+                return out
+        raise ValueError("No thumbnail")
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("No thumbnail") from None
+    finally:
+        _thumb_slots.release()
+
+
+def _prune_thumbs(cache_dir):
+    thumbs = list(cache_dir.glob("*.jpg"))
+    if len(thumbs) > MAX_THUMBS:
+        for old in sorted(thumbs, key=lambda p: p.stat().st_mtime)[:MAX_THUMBS // 10]:
+            old.unlink(missing_ok=True)
+
+
 def list_dir(root, rel):
     target = safe_path(root, rel)
     if not target.is_dir():
@@ -58,21 +177,15 @@ def list_dir(root, rel):
     root = Path(root).resolve()
     entries = []
     for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-        try:
-            st = p.stat()
-        except OSError:
+        entry = _entry(p)
+        if entry is None:
             continue
-        entries.append({
-            "name": p.name,
-            "is_dir": p.is_dir(),
-            "size": None if p.is_dir() else st.st_size,
-            "mtime": st.st_mtime,
-            "partial": p.suffix == ".part",
-            "kind": None if p.is_dir() else media_kind(p.name),
-            # needs_optimization() short-circuits on the extension check
-            # before touching the file, so this is cheap for non-video entries.
-            "optimizable": (not p.is_dir()) and video_optimize.needs_optimization(p),
-        })
+        # needs_optimization() short-circuits on the extension check
+        # before touching the file, so this is cheap for non-video entries.
+        entry["optimizable"] = (not entry["is_dir"]) and video_optimize.needs_optimization(p)
+        if entry["is_dir"]:
+            entry["items"] = _count_items(p)
+        entries.append(entry)
     rel_norm = "" if target == root else target.relative_to(root).as_posix()
     return rel_norm, entries
 

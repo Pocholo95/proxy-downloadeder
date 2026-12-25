@@ -256,6 +256,12 @@ sitio reconoce se prueban como video con yt-dlp. Debajo, las tareas se agrupan
 en En curso, Por revisar, En espera, En cola y Terminadas, con acciones por
 grupo. Una carpeta o lote es una sola fila que se despliega.
 
+Archivos funciona como un explorador: árbol de carpetas, lista o cuadrícula con
+miniaturas, búsqueda en subcarpetas, arrastrar para mover, clic derecho y los
+atajos de siempre (flechas, Shift y Ctrl para seleccionar, Enter, F2, Supr,
+Ctrl+A, Ctrl+X, Ctrl+V, Retroceso para subir). Las miniaturas se crean con
+ffmpeg al verlas y se guardan en `state/thumbs/` (hasta 5000).
+
 En Vigiladas, cada carpeta muestra su último hallazgo aunque las revisiones
 siguientes no traigan nada, y al desplegarla, los anteriores con el estado de
 cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los

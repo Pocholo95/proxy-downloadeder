@@ -143,6 +143,8 @@ const PATHS = {
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
   sliders: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
   magnet: "M5 4v7a7 7 0 0 0 14 0V4h-5v7a2 2 0 0 1-4 0V4zM5 8h5M14 8h5",
+  dots: "M12 5h.01M12 12h.01M12 19h.01", grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", rows: "M4 6h16M4 12h16M4 18h16",
+  sort: "M7 4v16M3 16l4 4 4-4M13 6h8M13 12h6M13 18h3", arrowup: "M12 20V5M6 11l6-6 6 6",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v5M12 8h.01",
   x: "M6 6l12 12M18 6 6 18", retry: "M4 4v5h5M20 20v-5h-5M5.5 9a7 7 0 0 1 12.3-2.5M18.5 15a7 7 0 0 1-12.3 2.5",
   play: "M8 5v14l11-7z", trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", log: "M14 3v5h5M6 3h8l5 5v13H6zM9 13h6M9 17h6",
@@ -216,12 +218,74 @@ export function promptDialog(title, label, value, ok) {
   });
 }
 
-export function previewDialog(path, kind) {
-  const src = `/api/files/preview?path=${encodeURIComponent(path)}`;
-  const media = kind === "video" ? html`<video src="${src}" controls autoplay></video>`
-    : kind === "audio" ? html`<audio src="${src}" controls autoplay></audio>`
-    : html`<img src="${src}" alt="">`;
-  openDialog(path.split("/").pop(), html`<div class="preview">${media}</div>`, { wide: true });
+// `list` ([{path, kind}]) lets the arrows walk through the other files.
+export function previewDialog(path, kind, list = []) {
+  let at = list.findIndex((f) => f.path === path);
+  const dlg = openDialog(path.split("/").pop(), html`<div class="preview"></div>
+    ${list.length > 1 ? html`<footer class="preview-nav"><button type="button" class="btn small" data-act="prev">Anterior</button>
+      <span class="muted"></span><button type="button" class="btn small" data-act="next">Siguiente</button></footer>` : ""}`, { wide: true });
+  const show = (f) => {
+    const src = `/api/files/preview?path=${encodeURIComponent(f.path)}`;
+    dlg.querySelector("h2").textContent = f.path.split("/").pop();
+    // Replaced, not patched: a player has to start over with the new file.
+    dlg.querySelector(".preview").innerHTML = String(f.kind === "video" ? html`<video src="${src}" controls autoplay></video>`
+      : f.kind === "audio" ? html`<audio src="${src}" controls autoplay></audio>` : html`<img src="${src}" alt="">`);
+    if (list.length > 1) dlg.querySelector(".preview-nav span").textContent = `${at + 1} de ${list.length}`;
+  };
+  const step = (n) => { at = (at + n + list.length) % list.length; show(list[at]); };
+  if (list.length > 1) {
+    onAct(dlg, { prev: () => step(-1), next: () => step(1) });
+    dlg.addEventListener("keydown", (e) => {
+      if (e.target.matches("video, audio")) return; // there the arrows seek
+      if (e.key === "ArrowRight") step(1);
+      if (e.key === "ArrowLeft") step(-1);
+    });
+  }
+  show({ path, kind });
+}
+
+// A context menu at (x, y). `items`: [label, hint, fn, tone], null for a
+// separator; anything falsy is skipped.
+let closeMenu = null;
+export function openMenu(x, y, items) {
+  closeMenu?.();
+  const back = document.activeElement;
+  const list = items.filter((it) => it || it === null);
+  const el = document.createElement("div");
+  el.className = "menu";
+  el.setAttribute("role", "menu");
+  el.innerHTML = String(html`${list.map((it, i) => (it === null
+    ? (i && i < list.length - 1 && list[i - 1] !== null ? html`<hr>` : "")
+    : html`<button type="button" role="menuitem" class="${it[3] || ""}" data-i="${i}"><span>${it[0]}</span><span class="muted">${it[1]}</span></button>`))}`);
+  document.body.append(el);
+  el.style.left = `${Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8))}px`;
+  el.style.top = `${Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8))}px`;
+  const outside = (e) => { if (!el.contains(e.target)) closeMenu(); };
+  const quit = () => closeMenu();
+  closeMenu = () => {
+    closeMenu = null;
+    el.remove();
+    document.removeEventListener("pointerdown", outside, true);
+    for (const ev of ["scroll", "resize", "hashchange"]) removeEventListener(ev, quit, true);
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  };
+  document.addEventListener("pointerdown", outside, true);
+  for (const ev of ["scroll", "resize", "hashchange"]) addEventListener(ev, quit, true);
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+  el.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    closeMenu();
+    list[btn.dataset.i][2]();
+  });
+  el.addEventListener("keydown", (e) => {
+    const all = [...el.querySelectorAll("button")];
+    const n = all.indexOf(document.activeElement);
+    const to = { ArrowDown: (n + 1) % all.length, ArrowUp: (n - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) { e.preventDefault(); all[to].focus(); }
+    if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+  });
+  el.querySelector("button")?.focus({ preventScroll: true });
 }
 
 export function crumbs(p, link) {
@@ -236,9 +300,9 @@ export function pickFolder(title, start, ok, hide = []) {
       <footer><button type="button" class="btn quiet" data-act="mkdir">${icon("plus")}Nueva carpeta</button><span class="grow"></span>
         <button type="button" class="btn" data-close>Volver</button><button type="submit" value="ok" class="btn primary">${ok}</button></footer>`);
     const go = (to) => attempt(async () => {
-      const data = await api(`/api/files?path=${encodeURIComponent(to)}`);
+      const data = await api(`/api/files?folders=1&path=${encodeURIComponent(to)}`);
       at = to;
-      const dirs = data.entries.filter((e) => e.is_dir && !hide.includes(join(at, e.name)));
+      const dirs = data.filter((d) => !hide.includes(join(at, d.name)));
       patch(dlg.querySelector(".crumbs"), crumbs(at, (p, label) => html`<button type="button" class="link" data-act="go" data-to="${p}">${label}</button>`));
       patch(dlg.querySelector(".picker"), dirs.length
         ? html`${dirs.map((d) => html`<button type="button" class="pick" data-act="go" data-to="${join(at, d.name)}">${icon("folder")}<span>${d.name}</span></button>`)}`
