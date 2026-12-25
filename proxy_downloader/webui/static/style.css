@@ -277,8 +277,10 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .folder-btn { flex: 1; justify-content: flex-start; min-width: 0; background: var(--bg); }
 .folder-btn span { overflow: hidden; text-overflow: ellipsis; }
 .tree-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px; font-variant-numeric: tabular-nums; }
+.limits { padding: 14px; border: 1px solid var(--line); border-radius: var(--r-s); }
+.grid2 .hint { grid-column: 1 / -1; font-size: .9rem; }
 .tree-head .check { padding-left: 9px; }
-.tree { height: min(320px, 38vh); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--bg); }
+.tree { min-height: 130px; max-height: min(320px, 38vh); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--bg); }
 .tree-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding-right: 12px; }
 .tree-row:hover { background: var(--surface); }
 .tree .icon-btn, .tree-gap { width: 26px; height: 30px; flex: none; }

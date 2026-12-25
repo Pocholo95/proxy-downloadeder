@@ -20,7 +20,7 @@ function drawHeader() {
   patch(document.getElementById("nav"), html`${Object.entries(VIEWS).map(([id, [ico, view]]) => html`
     <a href="#/${id}" data-key="${id}" ${id === current ? html`aria-current="page"` : ""}>${icon(ico)}<span>${view.title}</span>${badge[id] ? html`<b class="badge">${badge[id]}</b>` : ""}</a>`)}`);
   const rate = (list) => list.reduce((n, t) => n + (groupOf(t) === "active" ? t.speed : 0), 0);
-  const [d, u] = [rate(store.downloads), rate(store.uploads)];
+  const [d, u] = [rate(store.downloads), rate(store.uploads) + store.downloads.reduce((n, t) => n + (t.up || 0), 0)];
   patch(document.getElementById("speeds"), html`${d ? html`<span title="Bajando">${icon("down")}${speed(d)}</span>` : ""}${u ? html`<span title="Subiendo">${icon("up")}${speed(u)}</span>` : ""}`);
   document.title = d ? `${speed(d)} · Proxy Downloader` : `${VIEWS[current][1].title} · Proxy Downloader`;
 }

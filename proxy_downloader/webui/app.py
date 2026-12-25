@@ -919,16 +919,40 @@ def api_get_torrent_job_log(job_id):
 
 @app.post("/api/torrents/jobs/<job_id>/<any(start, retry):action>")
 def api_requeue_torrent_job(job_id, action):
-    """start takes {"files": [1-based indexes], "output_dir"}, both optional."""
+    """start takes {"files": [1-based indexes], "output_dir", "limits"}, all
+    optional."""
     data = request.get_json(silent=True) or {}
     try:
         if action == "start":
-            job = torrent_manager.start_job(job_id, data.get("files"), data.get("output_dir"))
+            job = torrent_manager.start_job(job_id, data.get("files"), data.get("output_dir"), data.get("limits"))
         else:
             job = torrent_manager.retry_job(job_id)
     except (ValueError, TorrentError) as e:
         return jsonify({"error": str(e)}), 400
     return jsonify(job.to_dict())
+
+
+@app.post("/api/torrents/jobs/<job_id>/limits")
+def api_set_torrent_limits(job_id):
+    """Any of torrent_jobs.LIMITS; applies right away to a running torrent."""
+    try:
+        return jsonify(torrent_manager.set_limits(job_id, request.get_json(silent=True) or {}).to_dict())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/torrents/settings")
+def api_get_torrent_settings():
+    return jsonify(torrent_manager.defaults)
+
+
+@app.post("/api/torrents/settings")
+def api_set_torrent_settings():
+    """Limits that new torrents start with."""
+    try:
+        return jsonify(torrent_manager.set_defaults(request.get_json(silent=True) or {}))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
 
 @app.post("/api/torrents/jobs/<job_id>/cancel")

@@ -2,11 +2,12 @@
 
 A magnet link carries no file list, so it's a two-step job: fetch_metadata()
 turns it into a .torrent, parse() reads name/size/files from it, download()
-fetches the content, driving aria2 over its JSON-RPC (loopback only, a random
-port and secret per process) because that is where seeders, per-file progress
-and the peer list are. There is no seeding once it completes, and no proxy
-support: aria2 can't route peer connections through the HTTP/SOCKS proxies
-this project rotates.
+fetches the content and shares it for as long as asked, driving aria2 over its
+JSON-RPC (loopback only, a random port and secret per process) because that is
+where seeders, per-file progress and the peer list are. Neither gives up on
+its own: a torrent nobody shares right now waits for someone who does. No
+proxy support: aria2 can't route peer connections through the HTTP/SOCKS
+proxies this project rotates.
 """
 import hashlib
 import re
@@ -24,11 +25,8 @@ import requests
 from .aria2 import ARIA2_BIN, _PROGRESS_RE, _to_bytes
 
 MAX_TORRENT_SIZE = 20 * 1024 * 1024
-METADATA_TIMEOUT = 300
-STALL_TIMEOUT = 600
 RPC_START_TIMEOUT = 20
 _PEERS_RE = re.compile(r"\bCN:(\d+)(?: SD:(\d+))?")
-_CODE_STALLED = "7"   # aria2: "there were unfinished downloads", what --bt-stop-timeout ends in
 
 
 class TorrentError(Exception):
@@ -119,16 +117,15 @@ def conflict(info, dest_dir):
 
 # ── aria2 ──
 
-def _run(args, on_line, cancel_event, timeout=None):
-    """Runs aria2c until it ends, is cancelled or times out.
-    Returns (outcome, last lines); outcome is "cancelled", "timeout" or the exit code."""
+def _run(args, on_line, cancel_event):
+    """Runs aria2c until it ends or is cancelled.
+    Returns (outcome, last lines); outcome is "cancelled" or the exit code."""
     cmd = [ARIA2_BIN, "--summary-interval=1", "--console-log-level=warn", "--file-allocation=none", *args]
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace", bufsize=1)
     except FileNotFoundError:
         raise TorrentError("aria2c no está instalado") from None
-    deadline = time.time() + timeout if timeout else None
     tail = deque(maxlen=15)
     outcome = None
     try:
@@ -138,9 +135,6 @@ def _run(args, on_line, cancel_event, timeout=None):
             line = line.strip()
             if cancel_event.is_set():
                 outcome = "cancelled"
-            elif deadline and time.time() > deadline:
-                outcome = "timeout"
-            if outcome:
                 proc.terminate()
                 break
             if line:
@@ -179,7 +173,7 @@ def fetch_metadata(magnet, work_dir, dht_file, cancel_event, log=lambda line: No
     work_dir.mkdir(parents=True, exist_ok=True)
     outcome, tail = _run([*_bt_args(dht_file), "--bt-metadata-only=true", "--bt-save-metadata=true",
                           "--follow-torrent=false", "-d", str(work_dir), magnet],
-                         on_line, cancel_event, METADATA_TIMEOUT)
+                         on_line, cancel_event)
     for line in tail:
         log(line)
     if outcome == "cancelled":
@@ -187,8 +181,6 @@ def fetch_metadata(magnet, work_dir, dht_file, cancel_event, log=lambda line: No
     found = next(work_dir.glob("*.torrent"), None)
     if found:
         return found.read_bytes()
-    if outcome == "timeout":
-        raise TorrentError("Nadie respondió con la información del torrent. Prueba más tarde.")
     raise TorrentError(_error(tail))
 
 
@@ -223,6 +215,10 @@ class Rpc:
         if found:
             self.gid = found[0]["gid"]
         return found[0] if found else None
+
+    def set_limits(self, up_kb, down_kb):
+        """Speed limits in KB/s, 0 for none. They apply at once."""
+        self.call("changeOption", self.gid, {"max-upload-limit": f"{up_kb}K", "max-download-limit": f"{down_kb}K"})
 
     def file_progress(self):
         """Bytes done of each file, by 1-based index."""
@@ -268,19 +264,23 @@ def _ranges(indexes):
     return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
 
 
-def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=lambda line: None, select=None):
+def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=lambda line: None, select=None,
+             up_kb=0, down_kb=0):
     """Downloads the torrent into dest_dir, resuming what's there. `select`
-    limits it to those 1-based file indexes.
+    limits it to those 1-based file indexes; up_kb/down_kb are speed limits.
     on_progress(bytes_done, total, speed_kb, peers, **more) runs every second;
-    more: seeds, up_kb, uploaded, verifying and rpc, the live Rpc.
+    more: seeds, up_kb, uploaded, verifying, complete and rpc, the live Rpc.
+    Once complete it keeps sharing until on_progress returns something true:
+    how long is the caller's decision, so it can change along the way.
     Returns False if cancelled."""
     Path(dest_dir).mkdir(parents=True, exist_ok=True)
     rpc = Rpc()
     # check-integrity: verified pieces already on disk are kept, whether or
     # not aria2's own control file survived.
     cmd = [ARIA2_BIN, *_bt_args(dht_file), *rpc.args(), "--summary-interval=0", "--console-log-level=warn",
-           "--file-allocation=none", "--continue=true", "--check-integrity=true", "--seed-time=0",
-           f"--bt-stop-timeout={STALL_TIMEOUT}", "-d", str(dest_dir), "-T", str(torrent_file)]
+           "--file-allocation=none", "--continue=true", "--check-integrity=true", "--seed-ratio=0.0",
+           f"--max-upload-limit={up_kb}K", f"--max-download-limit={down_kb}K",
+           "-d", str(dest_dir), "-T", str(torrent_file)]
     if select:
         cmd.append(f"--select-file={_ranges(select)}")
     try:
@@ -313,16 +313,18 @@ def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=la
                 continue
             last_answer = time.time()
             if st:
-                on_progress(int(st["completedLength"]), int(st["totalLength"]), int(st["downloadSpeed"]) / 1024,
-                            int(st.get("connections") or 0), seeds=int(st.get("numSeeders") or 0),
-                            up_kb=int(st["uploadSpeed"]) / 1024, uploaded=int(st.get("uploadLength") or 0),
-                            verifying="verifiedLength" in st or st.get("verifyIntegrityPending") == "true", rpc=rpc)
                 if st["status"] == "complete":
                     return True
+                complete = st.get("seeder") == "true"
+                stop = on_progress(
+                            int(st["completedLength"]), int(st["totalLength"]), int(st["downloadSpeed"]) / 1024,
+                            int(st.get("connections") or 0), seeds=int(st.get("numSeeders") or 0),
+                            up_kb=int(st["uploadSpeed"]) / 1024, uploaded=int(st.get("uploadLength") or 0),
+                            verifying="verifiedLength" in st or st.get("verifyIntegrityPending") == "true",
+                            complete=complete, rpc=rpc)
+                if complete and stop:
+                    return True
                 if st["status"] in ("error", "removed"):
-                    if st.get("errorCode") == _CODE_STALLED:
-                        raise TorrentError("Sin actividad durante 10 minutos: ahora mismo nadie lo comparte. "
-                                           "Lo descargado se conserva; reintenta más tarde.")
                     raise TorrentError(st.get("errorMessage") or _error(tail))
             cancel_event.wait(1)
         return False

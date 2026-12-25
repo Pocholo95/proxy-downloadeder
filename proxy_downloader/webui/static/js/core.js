@@ -110,7 +110,8 @@ export function eta(secs) {
   if (secs < 60) return `${Math.ceil(secs)} s`;
   if (secs < 3600) return `${Math.round(secs / 60)} min`;
   const h = Math.floor(secs / 3600);
-  return h > 48 ? `${Math.round(h / 24)} días` : `${h} h ${Math.floor((secs % 3600) / 60)} min`;
+  const min = Math.floor((secs % 3600) / 60);
+  return h > 48 ? `${Math.round(h / 24)} días` : min ? `${h} h ${min} min` : `${h} h`;
 }
 export const when = (ts) =>
   ts ? new Date(ts * 1000).toLocaleString("es", { dateStyle: "medium", timeStyle: "short" }) : "";

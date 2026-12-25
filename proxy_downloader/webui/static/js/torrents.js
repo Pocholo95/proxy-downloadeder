@@ -1,7 +1,7 @@
 // The two torrent windows: choosing what and where to download when one is
 // added, and its details (files, peers, trackers) afterwards.
 import {
-  api, attempt, bytes, copy, del, html, icon, join, onAct, openDialog, patch, pickFolder, plural, post, relPath, rootPath, speed, toast, when,
+  api, attempt, bytes, copy, del, eta, html, icon, join, onAct, openDialog, patch, pickFolder, plural, post, relPath, rootPath, speed, toast, when,
 } from "./core.js";
 import { refreshNow } from "./tasks.js";
 
@@ -54,6 +54,67 @@ function treeRows(node, open, sel, depth = 0) {
 }
 function dirsOf(node) { return [...node.dirs.values()].flatMap((d) => [d, ...dirsOf(d)]); }
 
+// ── Limits ───────────────────────────────────────────────────────────
+
+const num = (v) => (v ? String(v) : "");
+export function limitFields(l) {
+  const mode = !l.seed ? "no" : l.seed_ratio || l.seed_minutes ? "until" : "always";
+  return html`<div class="grid2">
+      <label class="field"><span>Límite de bajada (KB/s)</span><input type="number" min="0" step="1" name="down" value="${num(l.down_limit_kb)}" placeholder="Sin límite"></label>
+      <label class="field"><span>Límite de subida (KB/s)</span><input type="number" min="0" step="1" name="up" value="${num(l.up_limit_kb)}" placeholder="Sin límite"></label></div>
+    <label class="field"><span>Al terminar</span><select name="share">
+      ${[["no", "Dejar de compartir"], ["until", "Compartir hasta un ratio o un tiempo"], ["always", "Compartir hasta que lo detenga"]].map(([v, text]) =>
+        html`<option value="${v}" ${v === mode ? "selected" : ""}>${text}</option>`)}</select></label>
+    <div class="grid2" data-until ${mode === "until" ? "" : "hidden"}>
+      <label class="field"><span>Ratio</span><input type="number" min="0" step="any" name="ratio" value="${num(l.seed_ratio)}" placeholder="No cuenta"></label>
+      <label class="field"><span>Horas compartiendo</span><input type="number" min="0" step="any" name="hours" value="${l.seed_minutes ? +(l.seed_minutes / 60).toFixed(2) : ""}" placeholder="No cuenta"></label>
+      <p class="muted hint">Para con lo primero que se cumpla. Ratio 1 es subir tanto como pesa el torrent.</p></div>`;
+}
+export function watchLimits(root) {
+  const share = root.querySelector("[name=share]");
+  share.addEventListener("change", () => { root.querySelector("[data-until]").hidden = share.value !== "until"; });
+}
+export function readLimits(root) {
+  const v = (k) => Number(root.querySelector(`[name=${k}]`).value) || 0;
+  const mode = root.querySelector("[name=share]").value;
+  const until = mode === "until";
+  if (until && !v("ratio") && !v("hours")) throw new Error("Pon un ratio o unas horas, o elige otra opción en Al terminar");
+  return {
+    down_limit_kb: Math.round(v("down")), up_limit_kb: Math.round(v("up")), seed: mode !== "no",
+    seed_ratio: until ? v("ratio") || null : null, seed_minutes: until && v("hours") ? Math.max(1, Math.round(v("hours") * 60)) : null,
+  };
+}
+export function goalText(l) {
+  if (!l.seed) return "Dejar de compartir al terminar";
+  const goals = [l.seed_ratio ? `ratio ${l.seed_ratio}` : null, l.seed_minutes ? eta(l.seed_minutes * 60) : null].filter(Boolean);
+  return goals.length ? `Compartir hasta ${goals.join(" o ")}` : "Compartir hasta detenerlo";
+}
+const limitsText = (l) => [
+  goalText(l), l.down_limit_kb ? `bajada hasta ${speed(l.down_limit_kb)}` : null, l.up_limit_kb ? `subida hasta ${speed(l.up_limit_kb)}` : null,
+].filter(Boolean).join(", ");
+
+// For a torrent already in the list; a finished one can be shared again.
+export async function editLimits(id) {
+  let job;
+  if (!(await attempt(async () => { job = await api(`${API}/${id}`); }))) return;
+  const again = job.status === "done";
+  const dlg = openDialog(again ? "Compartir de nuevo" : "Límites del torrent", html`<div class="torrent-add"><p class="wrap">${job.name || "Torrent"}</p>
+    ${limitFields(again && !job.seed ? { ...job, seed: true } : job)}<p class="bad-text" role="alert" data-error></p></div>
+    <footer><button type="button" class="btn" data-close>Volver</button><button type="submit" class="btn primary">${again ? "Compartir" : "Guardar"}</button></footer>`);
+  watchLimits(dlg);
+  dlg.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const limits = readLimits(dlg);
+      if (again && !limits.seed) throw new Error("Elige hasta cuándo compartirlo");
+      await post(`${API}/${id}/${again ? "start" : "limits"}`, again ? { limits } : limits);
+      toast(again ? "Compartiendo de nuevo" : "Límites guardados");
+      dlg.close();
+      refreshNow();
+    } catch (err) { dlg.querySelector("[data-error]").textContent = err.message; }
+  });
+}
+
 // ── Adding ───────────────────────────────────────────────────────────
 
 const folderText = (dir) => {
@@ -65,10 +126,12 @@ const folderText = (dir) => {
 // the server meanwhile, so closing the window (or the tab) loses nothing.
 function chooseFiles(id) {
   return new Promise((resolve) => {
-    const dlg = openDialog("Agregar torrent", html`<div data-body></div><footer></footer>`, { wide: true });
+    const dlg = openDialog("Agregar torrent", html`<div data-body></div><div data-limits hidden></div><footer></footer>`, { wide: true });
     const body = dlg.querySelector("[data-body]");
     body.className = "torrent-add";
     const foot = dlg.querySelector("footer");
+    const limits = dlg.querySelector("[data-limits]"); // drawn once: it holds what the user types
+    limits.className = "torrent-add limits";
     const open = new Set();
     let job = null;
     let tree = null;
@@ -87,7 +150,7 @@ function chooseFiles(id) {
         ${waiting ? html`<p class="${stopped ? "bad-text" : "muted"}" role="status">${stopped ? job.error || "Cancelado"
             : `Buscando la lista de archivos entre quienes lo comparten${job?.peers ? `, ${plural(job.peers, "conectado", "conectados")}` : ""}…`}</p>
           ${stopped ? "" : html`<div class="bar unknown"><i style="width:100%"></i></div>
-          <p class="muted">Puede tardar unos minutos. Si cierras, sigue buscando y queda En espera.</p>`}`
+          <p class="muted">Lo que tarde depende de cuánta gente lo comparta. Si cierras, sigue buscando y queda En espera.</p>`}`
         : html`
           <div class="field"><span>Guardar en</span><div class="inline">
             <button type="button" class="btn folder-btn" data-act="folder">${icon("folder")}<span>${folderText(dir)}</span></button></div></div>
@@ -96,7 +159,8 @@ function chooseFiles(id) {
           <ul class="tree">${treeRows(tree, open, sel)}</ul>
           ${tight ? html`<p class="bad-text">No cabe en el disco. Elige menos archivos u otra carpeta.</p>` : ""}
           ${error ? html`<p class="bad-text" role="alert">${error}</p>` : ""}
-          <p class="muted">Se descarga con tu IP real, sin proxy.</p>`}`);
+          <div class="tree-head"><span class="muted">${job.limitsText}</span>
+            <button type="button" class="link" data-act="limits" aria-expanded="${limits.hidden ? "false" : "true"}">${limits.hidden ? "Cambiar límites" : "Ocultar límites"}</button></div>`}`);
       patch(foot, html`<button type="button" class="btn quiet" data-act="discard">${job && ["held", "queued", "metadata"].includes(job.status) || stopped ? "Descartar" : "Quitar de la lista"}</button>
         <span class="grow"></span>
         <button type="button" class="btn" data-close>${job?.status === "held" || waiting && !stopped ? "Dejar en espera" : "Cerrar"}</button>
@@ -124,6 +188,9 @@ function chooseFiles(id) {
           tree = buildTree(job.files);
           sel = new Set(job.files.filter((f) => f.selected).map((f) => f.index));
           dir = job.output_dir;
+          job.limitsText = limitsText(job);
+          limits.innerHTML = String(limitFields(job));
+          watchLimits(limits);
           // A short list opens whole; a long one starts folded.
           if (job.files.length <= 60) dirsOf(tree).forEach((d) => open.add(d.path));
         }
@@ -139,8 +206,10 @@ function chooseFiles(id) {
       for (const f of picked(e.target.dataset.pick)) if (e.target.checked) sel.add(f.index); else sel.delete(f.index);
       draw();
     });
+    limits.addEventListener("input", () => { try { job.limitsText = limitsText(readLimits(limits)); error = ""; } catch { return; } draw(); });
     onAct(dlg, {
       fold(btn) { if (!open.delete(btn.dataset.dir)) open.add(btn.dataset.dir); draw(); },
+      limits() { limits.hidden = !limits.hidden; draw(); },
       async folder() {
         const rel = await pickFolder("Guardar en", relPath(dir) ?? "", "Guardar aquí");
         if (rel == null) return;
@@ -153,7 +222,7 @@ function chooseFiles(id) {
       async go(btn) {
         btn.disabled = true;
         try {
-          await post(`${API}/${id}/start`, { files: [...sel], output_dir: dir });
+          await post(`${API}/${id}/start`, { files: [...sel], output_dir: dir, limits: readLimits(limits) });
           toast("Torrent agregado");
           dlg.close();
         } catch (err) { error = err.message; draw(); btn.disabled = false; }
@@ -192,7 +261,7 @@ export function torrentDetails(id) {
   const ratio = () => (job.bytes_done ? (job.uploaded / job.bytes_done).toFixed(2) : "0.00");
 
   function peers() {
-    if (job.status !== "running") return html`<p class="empty">Los peers se ven mientras se descarga.</p>`;
+    if (!["running", "seeding"].includes(job.status)) return html`<p class="empty">Los peers se ven mientras se descarga o se comparte.</p>`;
     if (!job.live_peers.length) return html`<p class="empty">Todavía no hay nadie conectado. Buscando…</p>`;
     return html`<div class="peer-wrap"><table class="peers"><thead><tr><th>Dirección</th><th>Programa</th><th>Tiene</th><th>Bajada</th><th>Subida</th></tr></thead>
       <tbody>${job.live_peers.map((p) => html`<tr data-key="${p.address}"><td>${p.address}</td><td>${p.client || "Desconocido"}</td>
@@ -202,6 +271,7 @@ export function torrentDetails(id) {
     return html`<dl class="info">
       ${fact("Carpeta", folderText(job.output_dir))}
       ${fact("Tamaño", `${bytes(job.total)}, ${job.file_count} de ${plural(job.all_files, "archivo", "archivos")}`)}
+      ${fact("Límites", html`${limitsText(job)}`)}${fact("Tiempo compartido", eta(job.seeded_secs))}
       ${fact("Agregado", when(job.created_at))}${fact("Terminado", job.status === "done" ? when(job.finished_at) : "")}
       ${fact("Creado", job.created ? when(job.created) : "")}${fact("Comentario", job.comment)}
       ${fact("Tamaño de pieza", job.piece_size ? bytes(job.piece_size) : "")}${fact("Privado", job.private ? "Sí, solo usa sus trackers" : "")}
@@ -210,7 +280,7 @@ export function torrentDetails(id) {
   }
   function draw() {
     if (!job) return patch(body, html`<p class="muted">Cargando…</p>`);
-    const live = job.status === "running";
+    const live = ["running", "seeding"].includes(job.status);
     patch(body, html`<h3 class="wrap">${job.name || "Torrent"}</h3>
       <dl class="stats">
         ${fact("Descargado", `${pct(job.bytes_done, job.total || 1)} %, ${bytes(job.bytes_done)} de ${bytes(job.total)}`)}

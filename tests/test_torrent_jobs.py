@@ -59,3 +59,41 @@ def test_downloads_only_the_chosen_files(tmp_path, monkeypatch):
     assert asked == {"dest": str(tmp_path / "otra"), "select": [1]}
     assert (job.total, job.file_count, job.all_files) == (3, 1, 2)
     assert [p.name for p in (tmp_path / "otra" / "album").iterdir()] == ["a.txt"]
+
+
+def test_shares_until_the_ratio_is_reached(tmp_path, monkeypatch):
+    sent = {"bytes": 0}
+
+    def download(file, dest, dht, cancel, on_progress, log, **options):
+        assert options == {"up_kb": 50}
+        while not on_progress(7, 7, 0, 1, uploaded=sent["bytes"], complete=True):
+            cancel.wait(0.01)
+        return True
+    monkeypatch.setattr(torrent, "download", download)
+    m = TorrentManager(tmp_path / "dl", tmp_path / "state")
+    m.set_defaults({"up_limit_kb": 50, "seed": True, "seed_ratio": 2})
+    job = m.create_job(data=ALBUM)
+    wait_for(lambda: job.status == "seeding")
+    sent["bytes"] = 13                          # ratio 1.86 of 7 bytes
+    wait_for(lambda: job.uploaded == 13)
+    assert job.status == "seeding"
+    m.set_limits(job.id, {"seed_ratio": 1.5})   # changed along the way
+    wait_for(lambda: job.status == "done")
+
+
+def test_idle_torrents_do_not_block_the_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr("proxy_downloader.webui.torrent_jobs.IDLE_SECS", 0.05)
+    monkeypatch.setattr("proxy_downloader.webui.torrent_jobs.WORKERS", 1)
+
+    def download(file, dest, dht, cancel, on_progress, log, **options):
+        while "vivo" not in str(dest) and not cancel.wait(0.01):
+            on_progress(0, 7, 0, 0)     # nobody shares it
+        return not cancel.is_set()
+    monkeypatch.setattr(torrent, "download", download)
+    m = TorrentManager(tmp_path / "dl", tmp_path / "state")
+    stuck = m.create_job(data=ALBUM)
+    alive = m.create_job(data=ALBUM, output_dir=str(tmp_path / "vivo"))
+    wait_for(lambda: alive.status == "done")
+    assert stuck.status == "running"
+    m.cancel(stuck.id)
+    wait_for(lambda: stuck.status == "cancelled")

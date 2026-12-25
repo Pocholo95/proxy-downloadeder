@@ -1,10 +1,13 @@
 // Ajustes: per-site behaviour and proxy sources.
 import { api, attempt, confirmDialog, del, html, onAct, patch, post, toast } from "./core.js";
+import { limitFields, readLimits, watchLimits } from "./torrents.js";
 
 const root = document.getElementById("view-ajustes");
 root.innerHTML = String(html`
   <div class="page-intro"><h1>Sitios</h1><p class="muted">Cada sitio ya usa lo que mejor le funciona. Cámbialo solo si algo te falla.</p></div>
   <div id="site-list"></div>
+  <div class="page-intro"><h1>Torrents</h1><p class="muted">Con esto empiezan los torrents nuevos. En cada uno puedes cambiarlo.</p></div>
+  <form class="panel" id="torrent-limits"></form>
   <div class="page-intro"><h1>Fuentes de proxies</h1><p class="muted">Se usa una a la vez, para los sitios con proxy activado.</p></div>
   <div id="source-list"></div>
   <form class="panel source-form"><h2>Agregar fuente</h2>
@@ -21,7 +24,8 @@ root.innerHTML = String(html`
     <div class="composer-foot"><span></span><button type="submit" class="btn primary">Agregar fuente</button></div></form>`);
 const siteEl = document.getElementById("site-list");
 const sourceEl = document.getElementById("source-list");
-const form = root.querySelector("form");
+const form = root.querySelector(".source-form");
+const limitsForm = document.getElementById("torrent-limits");
 
 function choice(site, kind, value, fallback, on, off) {
   const current = value === null ? "reset" : value ? "enable" : "disable";
@@ -38,6 +42,17 @@ async function loadSites() {
       <label class="field"><span>Descarga directa</span>${choice(s.name, "aria2", s.aria2_override, s.default_use_aria2, "Varias conexiones (aria2)", "Una conexión")}</label></li>`)}</ul>`);
   });
 }
+async function loadLimits() {
+  await attempt(async () => {
+    limitsForm.innerHTML = String(html`${limitFields(await api("/api/torrents/settings"))}
+      <div class="composer-foot"><span></span><button type="submit" class="btn primary">Guardar</button></div>`);
+    watchLimits(limitsForm);
+  });
+}
+limitsForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (await attempt(async () => post("/api/torrents/settings", readLimits(limitsForm)))) toast("Guardado");
+});
 async function loadSources() {
   await attempt(async () => {
     const list = await api("/api/proxy-sources");
@@ -73,4 +88,4 @@ form.addEventListener("submit", async (e) => {
   if (await attempt(() => post("/api/proxy-sources", body))) { form.reset(); showFields(); toast("Fuente agregada"); loadSources(); }
 });
 
-export default { title: "Ajustes", show() { loadSites(); loadSources(); } };
+export default { title: "Ajustes", show() { loadSites(); loadLimits(); loadSources(); } };

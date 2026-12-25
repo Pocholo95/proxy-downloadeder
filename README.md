@@ -679,8 +679,12 @@ botón de detalles muestra seeds, peers, subida, avance por archivo y trackers.
 
 - **Usan tu IP real**, visible para los demás pares. Con el proxy en "Usar
   siempre" se rechazan, en vez de ignorar esa opción.
-- Al completarse no se siguen compartiendo; mientras bajan, sí se sube a otros.
-- Tras 10 minutos sin actividad fallan, conservando lo descargado.
+- Mientras bajan también se sube a otros. Al completarse dejan de compartir,
+  salvo que se pida: hasta un ratio, un tiempo o detenerlo a mano. Eso y los
+  límites de velocidad se eligen por torrent, también en marcha, y en Ajustes
+  están los valores con los que empiezan los nuevos.
+- No se rinden: si nadie lo comparte, esperan a que aparezca alguien, y ceden su
+  turno en la cola. Tras un reinicio siguen donde iban.
 - No hace falta abrir puertos: sin ellos solo hay menos pares disponibles.
 
 ## Tests

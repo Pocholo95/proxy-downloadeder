@@ -5,20 +5,20 @@ import {
   api, attempt, bytes, confirmDialog, copy, del, eta, filesHref, html, icon, iconBtn, join,
   onAct, openDialog, parentDir, patch, plural, post, relPath, speed,
 } from "./core.js";
-import { reviewTorrents, torrentDetails } from "./torrents.js";
+import { editLimits, goalText, reviewTorrents, torrentDetails } from "./torrents.js";
 
 const GROUP_OF = {
-  queued: "queued", held: "held", done: "done",
+  queued: "queued", held: "held", done: "done", seeding: "seeding",
   error: "review", done_with_errors: "review", cancelled: "review",
 }; // anything else is in progress
 const STATUS_TEXT = {
   queued: "En cola", resolving: "Buscando archivos", held: "En espera", fetching_proxies: "Buscando proxies",
-  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", cancelling: "Cancelando",
+  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", stalled: "Esperando a alguien que lo comparta", seeding: "Compartiendo", cancelling: "Cancelando",
   done: "Listo", done_with_errors: "Terminó con fallos", error: "Falló", failed: "Falló",
   cancelled: "Cancelado", skipped: "Ya lo tenías", needs_confirm: "Falta el archivo",
 };
 const GROUPS = [
-  ["active", "En curso"], ["review", "Por revisar"], ["held", "En espera"], ["queued", "En cola"], ["done", "Terminadas"],
+  ["active", "En curso"], ["seeding", "Compartiendo"], ["review", "Por revisar"], ["held", "En espera"], ["queued", "En cola"], ["done", "Terminadas"],
 ];
 const PAGE = 25;
 
@@ -74,16 +74,19 @@ function fromTorrent(job) {
     uid: `bt:${job.id}`, id: job.id, api: "/api/torrents/jobs", engine: "torrent",
     name: job.name || job.source, sites: ["torrent"],
     total: job.total, done: job.bytes_done, speed: job.speed_kb,
-    status: job.verifying ? "verifying" : job.status, msg: job.error, created: job.created_at,
+    status: job.verifying ? "verifying" : job.status === "running" && !job.speed_kb && !job.seeds ? "stalled" : job.status, msg: job.error, created: job.created_at,
     notes: [
       job.file_count < job.all_files ? `${job.file_count} de ${job.all_files} archivos` : job.multi ? plural(job.file_count, "archivo", "archivos") : null,
-      ["running", "metadata"].includes(job.status) && !job.verifying
-        ? (job.peers ? `${plural(job.seeds, "seed", "seeds")}, ${plural(Math.max(0, job.peers - job.seeds), "peer", "peers")}` : "Buscando peers") : null,
+      ["running", "metadata", "seeding"].includes(job.status) && !job.verifying
+        ? (job.peers ? `${plural(job.seeds, "seed", "seeds")}, ${plural(Math.max(0, job.peers - job.seeds), "peer", "peers")}` : job.status === "seeding" ? "Nadie conectado" : "Buscando peers") : null,
     ],
     extra: [
-      job.status === "running" && job.up_kb ? `sube ${speed(job.up_kb)}` : null,
+      ["running", "seeding"].includes(job.status) && job.up_kb ? `sube ${speed(job.up_kb)}` : null,
       job.uploaded ? `${bytes(job.uploaded)} subidos (ratio ${(job.uploaded / (job.bytes_done || 1)).toFixed(2)})` : null,
+      job.status === "seeding" ? goalText(job) : null,
+      job.status === "seeding" && job.seeded_secs >= 60 ? `lleva ${eta(job.seeded_secs)}` : null,
     ],
+    up: job.up_kb, canLimit: job.status !== "cancelling" && (job.status !== "done" || job.file_count > 0),
     canChoose: job.all_files > 0 && ["held", "error", "cancelled"].includes(job.status)
       || job.status === "done" && job.file_count < job.all_files,
     canRetry: ["error", "cancelled"].includes(job.status), canStart: job.status === "held", hasLog: true,
@@ -249,6 +252,7 @@ function card(t, open) {
     live && left ? `faltan ${left}` : null,
     ...(t.extra || []),
   ].filter(Boolean);
+  const sharing = group === "seeding";
   const cancellable = t.engine !== "upload" && ["active", "queued"].includes(group) && t.status !== "cancelling";
   return html`<li class="task ${group}" data-key="${t.uid}" data-uid="${t.uid}">
     <div class="task-row">
@@ -266,7 +270,9 @@ function card(t, open) {
         ${t.canStart ? html`<button type="button" class="btn small primary" data-act="start">Iniciar</button>` : ""}
         ${t.canChoose ? html`<button type="button" class="btn small ${group === "done" ? "quiet" : ""}" data-act="choose">Elegir archivos</button>` : ""}
         ${t.canRetry ? html`<button type="button" class="btn small" data-act="retry">${icon("retry")}Reintentar</button>` : ""}
-        ${group === "done" && t.folder != null && t.engine !== "upload" ? html`<a class="btn small quiet" href="${filesHref(t.folder)}">Ver en Archivos</a>` : ""}
+        ${sharing ? html`<button type="button" class="btn small" data-act="cancel">Dejar de compartir</button>` : ""}
+        ${t.canLimit ? (group === "done" ? iconBtn("limits", "up", "Compartir de nuevo") : iconBtn("limits", "sliders", "Límites y compartir")) : ""}
+        ${["done", "seeding"].includes(group) && t.folder != null && t.engine !== "upload" ? html`<a class="btn small quiet" href="${filesHref(t.folder)}">Ver en Archivos</a>` : ""}
         ${t.link ? iconBtn("copy", "link", "Copiar enlace") : t.links?.length ? html`<button type="button" class="btn small quiet" data-act="copy">Copiar enlaces</button>` : ""}
         ${t.engine === "torrent" ? iconBtn("details", "info", "Detalles: archivos, peers y trackers") : ""}
         ${t.hasLog ? iconBtn("log", "log", "Ver registro") : ""}
@@ -281,6 +287,7 @@ function card(t, open) {
 
 const BULK = {
   active: [["cancel-all", "Cancelar todo"]], queued: [["cancel-all", "Cancelar todo"]], held: [["start-all", "Iniciar todo"]],
+  seeding: [["cancel-all", "Dejar de compartir todo"]],
   review: [["retry-all", "Reintentar todo"], ["remove-all", "Quitar todo"]], done: [["remove-all", "Limpiar"]],
 };
 const BULK_NEEDS = {
@@ -350,7 +357,7 @@ export function taskList(root, source, emptyText) {
   const all = (name, fn, ask) => async (btn) => {
     const group = btn.closest("[data-group]").dataset.group;
     const list = inGroup(group).filter(BULK_NEEDS[name]);
-    if (ask && !(await confirmDialog(...ask(list.length)))) return;
+    if (ask && !(await confirmDialog(...ask(list.length, group)))) return;
     btn.disabled = true;
     await attempt(() => fn(list, group));
     btn.disabled = false;
@@ -381,6 +388,7 @@ export function taskList(root, source, emptyText) {
     "copy-child": (btn) => copy(btn.dataset.link),
     log: (btn) => { const t = find(btn); if (t) showLog(t); },
     details: (btn) => { const t = find(btn); if (t) torrentDetails(t.id); },
+    limits: (btn) => { const t = find(btn); if (t) editLimits(t.id); },
     choose: (btn) => { const t = find(btn); if (t) reviewTorrents([t.id]); },
     start: act(start), retry: act(retry), cancel: act(cancel), remove: act(remove),
     redownload: resolve("redownload"), skip: resolve("skip"),
@@ -389,8 +397,9 @@ export function taskList(root, source, emptyText) {
       : post(`${t.api}/${t.id}/retry`, { item: Number(btn.dataset.item) }))),
     "start-all": all("start-all", each(start)),
     "retry-all": all("retry-all", each(retry)),
-    "cancel-all": all("cancel-all", each(cancel), (n) =>
-      ["Cancelar tareas", `Se van a cancelar ${plural(n, "tarea", "tareas")}. Lo descargado hasta ahora se conserva y puedes reintentarlas después.`, "Cancelar todo", true]),
+    "cancel-all": all("cancel-all", each(cancel), (n, group) => (group === "seeding"
+      ? ["Dejar de compartir", `Se va a dejar de compartir ${plural(n, "torrent", "torrents")}. Los archivos se quedan.`, "Dejar de compartir"] :
+      ["Cancelar tareas", `Se van a cancelar ${plural(n, "tarea", "tareas")}. Lo descargado hasta ahora se conserva y puedes reintentarlas después.`, "Cancelar todo", true])),
     "remove-all": all("remove-all", removeMany, (n) =>
       ["Quitar de la lista", `Se van a quitar ${plural(n, "tarea", "tareas")} de la lista. Los archivos no se borran.`, "Quitar"]),
   });

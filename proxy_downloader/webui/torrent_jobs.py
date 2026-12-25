@@ -1,11 +1,16 @@
 """Background torrent jobs — same shape as the other managers (persisted
 history in state/, one dict per job for the UI), on top of core/torrent.py.
 
-Unlike the rest it runs a few jobs at once: a torrent nobody is sharing right
-now can sit idle for minutes, and shouldn't hold back the others. Each job
+Unlike the rest it runs a few jobs at once, and never gives up on one: a
+torrent nobody is sharing right now waits for as long as it takes. After
+IDLE_SECS without receiving anything it stops counting as one of the WORKERS,
+so it doesn't hold back the queue. A restart resumes whatever was going on. Each job
 keeps its .torrent in state/torrents/ so a retry or a restart doesn't need to
 look the magnet up again. Jobs that only wait for their file list have
 workers of their own: the "add torrent" window must not wait for downloads.
+
+A finished torrent keeps being shared ("seeding") if its limits say so, until
+its ratio or time is reached. Sharing doesn't take up one of the WORKERS.
 """
 import json
 import queue
@@ -24,10 +29,16 @@ from ..config import TIMEOUT
 from ..core import torrent
 
 WORKERS = 3
+IDLE_SECS = 60
 MAX_HISTORY = 200
 TERMINAL_STATUSES = {"done", "error", "cancelled"}
+# up/down in KB/s, 0 for no limit. seed: share once complete, until the ratio
+# or the minutes are reached, whichever comes first (None = that one doesn't
+# count; both None = until stopped by hand).
+LIMITS = {"up_limit_kb": 0, "down_limit_kb": 0, "seed": False, "seed_ratio": None, "seed_minutes": None}
 _FIELDS = ("id", "source", "output_dir", "hold", "status", "error", "name", "multi", "file_count", "all_files", "selected",
-           "owns_files", "bytes_done", "total", "uploaded", "created_at", "started_at", "finished_at")
+           "owns_files", "bytes_done", "total", "uploaded",
+           "completed", "seeded_secs", *LIMITS, "created_at", "started_at", "finished_at")
 
 
 def _free_space(path):
@@ -56,6 +67,24 @@ def _remove_files(paths, base):
                 break
 
 
+def clean_limits(data, base):
+    """`base` updated with the limits in `data`, checked."""
+    if not isinstance(data, dict):
+        raise ValueError("Límites no válidos")
+    out = {k: data.get(k, base[k]) for k in LIMITS}
+    try:
+        for k in ("up_limit_kb", "down_limit_kb"):
+            out[k] = int(out[k] or 0)
+        out["seed_ratio"] = float(out["seed_ratio"]) if out["seed_ratio"] else None
+        out["seed_minutes"] = int(out["seed_minutes"]) if out["seed_minutes"] else None
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Los límites deben ser números") from None
+    if not all(0 <= (out[k] or 0) < 1e9 for k in LIMITS):
+        raise ValueError("Los límites deben ser números positivos")
+    out["seed"] = bool(out["seed"])
+    return out
+
+
 class TorrentJob:
     def __init__(self, job_id, source, output_dir, name=None, hold=False):
         self.id = job_id
@@ -69,16 +98,22 @@ class TorrentJob:
         self.file_count = 0             # how many will be downloaded, of all_files
         self.all_files = 0
         self.selected = None            # 1-based indexes of the chosen files; None = all
+        self.leftovers = []             # files to clean up when this run ends
         self.owns_files = False         # what's on disk is ours to resume, not someone else's file
         self.bytes_done = 0
         self.total = 0
         self.uploaded = 0
+        self.completed = False          # everything chosen was downloaded
+        self.seeded_secs = 0
+        for k, v in LIMITS.items():
+            setattr(self, k, v)
         self.speed_kb = 0
         self.up_kb = 0
         self.peers = 0                  # connected, seeds included
         self.seeds = 0
         self.verifying = False
         self.rpc = None                 # live connection to aria2 while it runs
+        self.replaced = False           # its worker was, see _free_slot()
         self.discarded = False          # drop it as soon as it stops
         self.created_at = time.time()
         self.started_at = None
@@ -102,6 +137,9 @@ class TorrentJob:
         for f in _FIELDS:
             if f in data:
                 setattr(job, f, data[f])
+        if "completed" not in data:
+            job.completed = job.status == "done"
+        job.leftovers = data.get("leftovers") or []
         job.log_lines.extend(data.get("log") or [])
         return job
 
@@ -115,6 +153,11 @@ class TorrentManager:
         self.dir = Path(state_dir) / "torrents"
         self.dir.mkdir(parents=True, exist_ok=True)
         self._jobs_file = Path(state_dir) / "torrents.json"
+        self._settings_file = Path(state_dir) / "torrent_settings.json"
+        try:
+            self.defaults = clean_limits(json.loads(self._settings_file.read_text()), LIMITS)
+        except (OSError, ValueError):
+            self.defaults = dict(LIMITS)
         self._dht_file = self.dir / "dht.dat"
         self.jobs = {}                  # insertion order = creation order
         self._lock = threading.RLock()
@@ -122,8 +165,11 @@ class TorrentManager:
         self._lookups = queue.Queue()   # jobs on hold: metadata only
         self._load()
         for i in range(WORKERS):
-            for q, name in ((self._queue, "worker"), (self._lookups, "lookup")):
-                threading.Thread(target=self._worker, args=(q,), daemon=True, name=f"torrent-{name}-{i}").start()
+            self._add_worker(self._queue)
+            self._add_worker(self._lookups)
+
+    def _add_worker(self, jobs):
+        threading.Thread(target=self._worker, args=(jobs,), daemon=True, name="torrent-worker").start()
 
     # ── persistence ──
     def _load(self):
@@ -134,10 +180,12 @@ class TorrentManager:
         for data in payload:
             job = TorrentJob.from_dict(data)
             self.jobs[job.id] = job
+            if job.status in ("metadata", "running", "seeding"):
+                job.status = "queued"
             if job.status == "queued":
                 self._put(job)
             elif job.status not in TERMINAL_STATUSES and job.status != "held":
-                self._finish(job, "error", "Interrumpido (el servidor se reinició)")
+                self._finish(job, "cancelled")
 
     def _persist(self):
         with self._lock:
@@ -146,7 +194,7 @@ class TorrentManager:
                 self._forget(job)
             tmp = self._jobs_file.with_suffix(".json.tmp")
             try:
-                tmp.write_text(json.dumps([{**j.to_dict(), "selected": j.selected, "log": list(j.log_lines)} for j in self.jobs.values()]))
+                tmp.write_text(json.dumps([{**j.to_dict(), "selected": j.selected, "leftovers": j.leftovers, "log": list(j.log_lines)} for j in self.jobs.values()]))
                 tmp.replace(self._jobs_file)
             except OSError:
                 pass
@@ -171,6 +219,7 @@ class TorrentManager:
             raise torrent.TorrentError("No es un enlace magnet ni un archivo .torrent")
         out_dir = Path(output_dir).expanduser() if output_dir else self.base_output_dir
         job = TorrentJob(uuid.uuid4().hex[:12], source, str(out_dir), name, hold)
+        self._apply(job, self.defaults)
         if data is not None:
             self._torrent_file(job).write_bytes(data)
             self._describe(job, info)
@@ -193,6 +242,33 @@ class TorrentManager:
             job.name, job.multi = info["name"], info["multi"]
             job.all_files = sum(not f["pad"] for f in info["files"])
             job.file_count, job.total = len(chosen), sum(f["size"] for f in chosen)
+
+    @staticmethod
+    def _apply(job, limits):
+        for k, v in limits.items():
+            setattr(job, k, v)
+
+    def set_defaults(self, data):
+        """Limits new torrents start with."""
+        self.defaults = clean_limits(data, self.defaults)
+        self._settings_file.write_text(json.dumps(self.defaults))
+        return self.defaults
+
+    def set_limits(self, job_id, data):
+        """Changes a torrent's limits, also while it runs."""
+        job = self.jobs.get(job_id)
+        if not job:
+            raise ValueError("Job not found")
+        with job.lock:
+            self._apply(job, clean_limits(data, {k: getattr(job, k) for k in LIMITS}))
+            rpc = job.rpc
+        if rpc:
+            try:
+                rpc.set_limits(job.up_limit_kb, job.down_limit_kb)
+            except (requests.RequestException, ValueError, torrent.TorrentError) as e:
+                job.log(f"No se pudo cambiar la velocidad: {e}")
+        self._persist()
+        return job
 
     def _put(self, job):
         (self._lookups if job.hold else self._queue).put(job.id)
@@ -245,9 +321,10 @@ class TorrentManager:
         self._enqueue(job)
         return job
 
-    def start_job(self, job_id, files=None, output_dir=None):
+    def start_job(self, job_id, files=None, output_dir=None, limits=None):
         """Starts a torrent, optionally choosing which files (1-based
-        indexes) and where. Also restarts a stopped one with other choices."""
+        indexes), where and its limits. Also restarts a stopped one with other
+        choices; a finished one with the same files just gets shared again."""
         job = self.jobs.get(job_id)
         if not job:
             raise ValueError("Job not found")
@@ -268,10 +345,21 @@ class TorrentManager:
             owns = job.owns_files and target == job.output_dir
             if not owns:
                 self._check_conflict(info, target)
+            if limits is not None:
+                self._apply(job, clean_limits(limits, {k: getattr(job, k) for k in LIMITS}))
+            job.completed = job.completed and files is None and owns
+            if job.completed and not self._files_present(job, info):
+                raise ValueError("Los archivos ya no están en su carpeta, no se pueden compartir")
+            job.seeded_secs = 0
             job.selected, job.output_dir, job.owns_files, job.hold = selected, target, owns, False
             job.bytes_done = 0
             self._describe(job, info)
             return self._requeue(job_id, TERMINAL_STATUSES | {"held"}, "Este torrent ya está en marcha")
+
+    @staticmethod
+    def _files_present(job, info):
+        return all((Path(job.output_dir) / f["path"]).is_file() for i, f in enumerate(info["files"], 1)
+                   if not f["pad"] and (job.selected is None or i in job.selected))
 
     @staticmethod
     def _check_conflict(info, output_dir):
@@ -288,8 +376,8 @@ class TorrentManager:
             return False
         with job.lock:
             if job.status in ("queued", "held"):
-                self._finish(job, "cancelled")
-            elif job.status in ("metadata", "running"):
+                self._finish(job, "done" if job.completed else "cancelled")
+            elif job.status in ("metadata", "running", "seeding"):
                 job.cancel_event.set()
                 job.status = "cancelling"
             else:
@@ -304,7 +392,7 @@ class TorrentManager:
             if not job:
                 return False
             with job.lock:
-                if job.status in ("metadata", "running", "cancelling"):
+                if job.status in ("metadata", "running", "seeding", "cancelling"):
                     job.discarded = True    # its worker forgets it
                     job.cancel_event.set()
                 else:
@@ -362,6 +450,9 @@ class TorrentManager:
                 if job.discarded and job.id in self.jobs:
                     self._forget(job)
             self._persist()
+            if job.replaced:
+                job.replaced = False
+                return
 
     def _read_torrent(self, job):
         """The job's .torrent bytes, fetching them the first time. None if cancelled."""
@@ -382,9 +473,19 @@ class TorrentManager:
             saved.write_bytes(data)
         return data
 
-    @staticmethod
-    def _set_peers(job, peers, seeds):
+    def _set_peers(self, job, peers, seeds):
         job.peers, job.seeds = peers, seeds
+        if time.time() - job.started_at > IDLE_SECS:
+            self._free_slot(job, self._lookups if job.hold else self._queue)
+
+    def _free_slot(self, job, jobs):
+        """Lets the queue move on while `job` keeps its thread: a new worker
+        takes over and the current one ends with the job."""
+        with job.lock:
+            if job.replaced:
+                return
+            job.replaced = True
+        self._add_worker(jobs)
 
     @staticmethod
     def _fetch_url(url):
@@ -407,10 +508,14 @@ class TorrentManager:
         info = torrent.parse(data)
         with self._lock:
             # Two aria2 processes writing the same files would corrupt them.
-            busy = any(o is not job and o.status in ("running", "cancelling")
+            busy = any(o is not job and o.status in ("running", "seeding", "cancelling")
                        and (o.output_dir, o.name) == (job.output_dir, info["name"]) for o in self.jobs.values())
             if busy:
-                raise torrent.TorrentError("Ese torrent ya se está descargando")
+                raise torrent.TorrentError("Ese torrent ya se está descargando o compartiendo")
+            if job.completed and not self._files_present(job, info):
+                # Moved or deleted since: don't download it all again.
+                job.log("Los archivos ya no están en su carpeta, no se comparte")
+                return self._finish(job, "done")
             if not job.owns_files and not job.hold:
                 self._check_conflict(info, job.output_dir)
             self._describe(job, info)
@@ -422,32 +527,76 @@ class TorrentManager:
                 if job.hold:
                     return None
                 job.owns_files = True
+        # Pieces span file boundaries, so aria2 also writes bits of the files
+        # next to the chosen ones. Those that weren't there before go away
+        # (its own option for this would delete the user's files too). Saved
+        # with the job, so they are still known after a restart.
+        extra = [f["path"] for i, f in enumerate(info["files"], 1)
+                 if f["pad"] or (job.selected is not None and i not in job.selected)]
+        job.leftovers = [p for p in extra if p in job.leftovers or not Path(job.output_dir, p).exists()]
         self._persist()
 
         uploaded_before = job.uploaded
+        clock = {}
 
-        def on_progress(done, _total, speed_kb, peers, seeds=0, up_kb=0, uploaded=0, verifying=False, rpc=None):
+        def on_progress(done, _total, speed_kb, peers, seeds=0, up_kb=0, uploaded=0, verifying=False,
+                        complete=False, rpc=None):
+            """True once complete and there's no more sharing to do."""
+            now = time.time()
             with job.lock:
                 job.bytes_done = min(done or 0, job.total)
                 job.speed_kb, job.up_kb, job.peers, job.seeds = speed_kb, up_kb, peers, seeds
                 job.uploaded = uploaded_before + uploaded
                 job.verifying, job.rpc = verifying, rpc
+                if speed_kb or verifying:
+                    clock["received"] = now
+                idle = now - clock.setdefault("received", now) > IDLE_SECS
+            if not complete:
+                if idle:
+                    self._free_slot(job, self._queue)
+                return False
+            with job.lock:
+                job.completed = True
+                job.bytes_done = job.total
+                if "last" in clock:
+                    job.seeded_secs += now - clock["last"]
+                clock["last"] = now
+                if self._shared_enough(job):
+                    return True
+                starting = job.status == "running"
+                if starting:
+                    job.status = "seeding"
+            if starting:
+                self._free_slot(job, self._queue)
+            if starting or now - clock.get("saved", 0) > 60:
+                clock["saved"] = now
+                self._persist()
+            return False
 
-        # Pieces span file boundaries, so aria2 also writes bits of the files
-        # next to the chosen ones. Those that weren't there before go away
-        # (its own option for this would delete the user's files too).
-        extra = [Path(job.output_dir) / f["path"] for i, f in enumerate(info["files"], 1)
-                 if f["pad"] or (job.selected is not None and i not in job.selected)]
-        extra = [p for p in extra if not p.exists()]
-        select = {"select": job.selected} if job.selected is not None else {}
+        options = {"select": job.selected, "up_kb": job.up_limit_kb, "down_kb": job.down_limit_kb}
+        options = {k: v for k, v in options.items() if v}
         try:
             finished = torrent.download(self._torrent_file(job), job.output_dir, self._dht_file,
-                                        job.cancel_event, on_progress, job.log, **select)
+                                        job.cancel_event, on_progress, job.log, **options)
+        except torrent.TorrentError as e:
+            if not job.completed:
+                raise
+            job.log(f"Se dejó de compartir: {e}")
+            finished = True
         finally:
-            _remove_files(extra, Path(job.output_dir))
-        if not finished:
+            _remove_files([Path(job.output_dir, p) for p in job.leftovers], Path(job.output_dir))
+            job.leftovers = []
+        if not finished and not job.completed:
             return self._finish(job, "cancelled")
         # aria2 keeps its control file when only some files were chosen.
         Path(job.output_dir, f"{info['name']}.aria2").unlink(missing_ok=True)
+        job.completed = True
         job.bytes_done = job.total
         return self._finish(job, "done")
+
+    @staticmethod
+    def _shared_enough(job):
+        if not job.seed:
+            return True
+        return bool(job.seed_ratio and job.uploaded >= job.seed_ratio * job.total
+                    or job.seed_minutes and job.seeded_secs >= job.seed_minutes * 60)
