@@ -267,16 +267,17 @@ class YtdlpManager:
             if not job:
                 return False
             if job.status not in TERMINAL_STATUSES:
-                raise ValueError("Cancelá el trabajo antes de borrarlo")
+                raise ValueError("Cancela el trabajo antes de borrarlo")
             del self.jobs[job_id]
             self.order.remove(job_id)
         self._persist()
         return True
 
-    def clear_finished(self):
+    def clear_finished(self, only_done=False):
+        statuses = {"done"} if only_done else TERMINAL_STATUSES
         with self._meta_lock:
             to_remove = [jid for jid in self.order
-                         if jid in self.jobs and self.jobs[jid].status in TERMINAL_STATUSES]
+                         if jid in self.jobs and self.jobs[jid].status in statuses]
             for jid in to_remove:
                 del self.jobs[jid]
             self.order = [jid for jid in self.order if jid not in to_remove]

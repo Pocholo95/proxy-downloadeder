@@ -3,6 +3,7 @@ same core/proxy/sites engine the CLI uses. See jobs.py for the job manager
 that actually drives downloads on a background thread.
 """
 import json
+import mimetypes
 import os
 import shutil
 import uuid
@@ -27,6 +28,10 @@ from . import download_router
 OUTPUT_DIR = os.environ.get("DOWNLOAD_DIR", "/downloads")
 STATE_DIR = os.environ.get("STATE_DIR", "/app/state")
 UPLOAD_TMP_DIR = os.path.join(STATE_DIR, "upload_tmp")
+
+# Windows can have .js registered as text/plain, which browsers refuse to run
+# as a module.
+mimetypes.add_type("text/javascript", ".js")
 
 app = Flask(__name__)
 manager = JobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
@@ -53,6 +58,12 @@ def _discard_staged(path):
         path.parent.rmdir()
     except OSError:
         pass
+
+
+def _only_done():
+    """clear-finished body: {"only_done": true} leaves failed/cancelled jobs
+    in the list, since those can still be retried."""
+    return bool((request.get_json(silent=True) or {}).get("only_done"))
 
 
 @app.get("/")
@@ -342,7 +353,7 @@ def api_delete_job(job_id):
 
 @app.post("/api/jobs/clear-finished")
 def api_clear_finished():
-    removed = manager.clear_finished()
+    removed = manager.clear_finished(_only_done())
     return jsonify({"ok": True, "removed": removed})
 
 
@@ -657,7 +668,7 @@ def api_create_upload_folder_jobs():
             default_name = folder_path.name
 
     if not sites_payload:
-        return jsonify({"error": "Marcá al menos un sitio destino"}), 400
+        return jsonify({"error": "Marca al menos un sitio destino"}), 400
 
     # Defaults to the local folder's own name (or "N archivos" for an
     # explicit/device selection), but the UI lets the user override it --
@@ -749,7 +760,7 @@ def api_delete_upload_job(job_id):
 
 @app.post("/api/uploads/clear-finished")
 def api_clear_finished_uploads():
-    removed = upload_manager.clear_finished()
+    removed = upload_manager.clear_finished(_only_done())
     return jsonify({"ok": True, "removed": removed})
 
 
@@ -815,7 +826,7 @@ def api_delete_ytdlp_job(job_id):
 
 @app.post("/api/ytdlp/clear-finished")
 def api_clear_finished_ytdlp():
-    removed = ytdlp_manager.clear_finished()
+    removed = ytdlp_manager.clear_finished(_only_done())
     return jsonify({"ok": True, "removed": removed})
 
 
@@ -890,7 +901,7 @@ def api_delete_extension_job(job_id):
 
 @app.post("/api/extension/clear-finished")
 def api_clear_finished_extension():
-    removed = extension_manager.clear_finished()
+    removed = extension_manager.clear_finished(_only_done())
     return jsonify({"ok": True, "removed": removed})
 
 

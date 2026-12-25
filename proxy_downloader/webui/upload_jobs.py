@@ -152,7 +152,7 @@ class UploadManager:
     def _creds(self, site):
         creds = site_prefs.get_upload_account(site)
         if not creds:
-            raise ValueError("Configurá la cuenta de este sitio primero")
+            raise ValueError("Configura la cuenta de este sitio primero")
         return creds
 
     def list_folders(self, site):
@@ -262,17 +262,18 @@ class UploadManager:
             if not job:
                 return False
             if job.status not in TERMINAL_STATUSES:
-                raise ValueError("Esperá a que termine antes de borrarlo")
+                raise ValueError("Espera a que termine antes de borrarlo")
             del self.jobs[job_id]
             self.order.remove(job_id)
         self._cleanup_source(job)
         self._persist()
         return True
 
-    def clear_finished(self):
+    def clear_finished(self, only_done=False):
+        statuses = {"done"} if only_done else TERMINAL_STATUSES
         with self._meta_lock:
             to_remove = [jid for jid in self.order
-                         if jid in self.jobs and self.jobs[jid].status in TERMINAL_STATUSES]
+                         if jid in self.jobs and self.jobs[jid].status in statuses]
             removed_jobs = [self.jobs[jid] for jid in to_remove]
             for jid in to_remove:
                 del self.jobs[jid]
@@ -295,7 +296,7 @@ class UploadManager:
             if src.status != "error":
                 raise ValueError("Solo se puede reintentar un trabajo que falló")
             if not src.source_path or not Path(src.source_path).exists():
-                raise ValueError("El archivo original ya no está disponible — subilo de nuevo")
+                raise ValueError("El archivo original ya no está disponible — súbelo de nuevo")
             src.status = "queued"
             src.error = None
             src.url = None

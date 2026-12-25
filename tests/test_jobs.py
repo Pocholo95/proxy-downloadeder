@@ -60,3 +60,13 @@ def test_queued_job_survives_a_restart(make_manager, tmp_path, downloads):
     job = make_manager().get("q1")
     wait_for(finished(job))
     assert job.status == "done" and downloads == [FILE]
+
+
+def test_clearing_only_done_keeps_failed_jobs(make_manager, monkeypatch, bunkr):
+    monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [])
+    m = make_manager()
+    good, bad = m.create_job("auto", FILE), m.create_job("auto", ALBUM)
+    wait_for(finished(bad))
+    assert good.status == "done"
+    m.clear_finished(only_done=True)
+    assert m.list_jobs() == [bad]
