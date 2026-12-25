@@ -245,25 +245,16 @@ para probar y el archivo queda marcado como fallido con un mensaje claro.
 
 ## Web UI / Docker
 
-La paleta/tipografía/tarjetas de la UI están tomadas del tema "classic"
-(navy + sky-blue) de VidGrid, otro proyecto local — mismos tokens oklch,
-mismo radio/sombras, traducidos a CSS plano en `static/style.css` ya que
-esta UI no tiene build step (HTML+JS vanilla, sin React/Tailwind).
+La interfaz es HTML + CSS + módulos JS sin build (`static/js/`, un archivo por
+vista; `core.js` tiene lo compartido y `tasks.js` la lista de tareas). Solo
+modo oscuro, con fuentes del sistema: no pide nada a internet.
 
-La interfaz está armada como un gestor de descargas de escritorio
-(jDownloader/qBittorrent) en vez de tarjetas apiladas en una sola página
-larga: sidebar de categorías a la izquierda (por sitio, por estado, o las
-vistas "Archivos"/"Sitios y proxies"), tabla única de tareas al centro con
-selección múltiple y acciones en lote, y una barra de estado abajo con
-velocidad/contadores en vivo. Los 4 motores de descarga/subida (sitios,
-yt-dlp, extensión, subidas) se normalizan a una sola fila cada uno en vez
-de vivir en secciones separadas — un job de carpeta/batch con varios
-archivos, o una subida en lote a una carpeta remota, aparece como una fila
-colapsable con una flecha ▸ que despliega sus archivos individuales sin
-ocupar toda la pantalla de entrada. El formulario para agregar una
-descarga pasó de estar siempre visible en una sidebar fija a un modal
-("Agregar descarga", mismas 4 pestañas de antes: Archivo/Carpeta, Batch,
-Video, Subir) — se abre con el botón "Agregar" de la barra superior.
+Son seis secciones: **Descargas**, **Subidas**, **Archivos**, **Vigiladas**,
+**Historial** y **Ajustes** (sitios y proxies). En Descargas pegas uno o varios
+enlaces en la caja de arriba: cada uno va solo a su sitio, y los que ningún
+sitio reconoce se prueban como video con yt-dlp. Debajo, las tareas se agrupan
+en En curso, Por revisar, En espera, En cola y Terminadas, con acciones por
+grupo. Una carpeta o lote es una sola fila que se despliega.
 
 Interfaz web sobre el mismo motor de descarga: pegás una URL (o una carpeta,
 o un batch de varias líneas), elegís carpeta de salida y modo de proxy, y
@@ -274,22 +265,18 @@ corriendo la CLI repetidas veces.
 El historial de trabajos (con su log) se persiste en `state/jobs.json`, así
 que sobrevive redeploys/restarts del contenedor — cualquier trabajo que haya
 quedado a mitad de camino cuando el proceso se cortó se marca como
-"interrumpido" al reiniciar, sin re-lanzarlo solo. Desde cada trabajo podés:
+"interrumpido" al reiniciar, sin re-lanzarlo solo; los que seguían en cola
+continúan. Desde cada trabajo podés:
 **cancelar** uno que está corriendo (deja el `.part` en disco, listo para
 resumir), **reintentar** solo los archivos que fallaron/se cancelaron (arranca
 desde donde quedó el `.part`, no de cero), y **borrarlo** del historial una
-vez terminado — o **"limpiar completados"** para vaciar todo lo terminado de
-una. El historial también se poda solo, guardando como mucho los últimos 300
+vez terminado — o **"Limpiar"** para quitar todo lo que terminó bien. El historial también se poda solo, guardando como mucho los últimos 300
 trabajos.
 
-En "Archivo / Carpeta" y "Batch" hay un checkbox **"Solo agregar, no
-descargar todavía"** (estilo el Linkgrabber de jDownloader): con eso tildado,
-el trabajo resuelve el link/carpeta/batch (encuentra los archivos reales,
-sin bajar ningún byte) y se queda parqueado en estado **"en espera"** —
-categoría propia en el sidebar — en vez de arrancar la descarga solo.
-Elegís ahí mismo cuáles iniciar (uno por uno con el botón ▶, o varios de
-una con selección múltiple + "Iniciar" en la barra de acciones), reusando
-los archivos ya encontrados en vez de resolver de nuevo. Es por-trabajo, no
+En Opciones, **"Dejar en espera para revisar"** (estilo el Linkgrabber de
+jDownloader) busca los archivos reales sin bajar ningún byte y deja el trabajo
+en el grupo **En espera**, hasta que lo inicies tú (uno por uno o "Iniciar
+todo"), reusando los archivos ya encontrados en vez de resolver de nuevo. Es por-trabajo, no
 por-archivo-individual dentro de una carpeta resuelta (una carpeta con 20
 archivos se inicia o se deja en espera completa, no archivo por archivo) —
 y por ahora solo existe para el motor de descarga por sitio (`jobs.py`),
@@ -331,7 +318,7 @@ queda igual de bien, solo sin este empujoncito.
 
 ### Video (yt-dlp)
 
-Una de las pestañas del modal "Agregar descarga": pegás la URL de un video (o playlist)
+Desde la misma caja de Descargas: pegás la URL de un video (o playlist)
 de YouTube, Twitter/X, Instagram, TikTok, Reddit, Twitch y varios cientos
 de sitios más que soporta [yt-dlp](https://github.com/yt-dlp/yt-dlp), y lo
 descarga con el mejor video+audio disponible, mezclándolos a `.mp4` con
@@ -421,11 +408,10 @@ lo que sea que venga.
 
 ### Subir archivos
 
-Es una de las pestañas del modal "Agregar descarga" (junto a "Archivo /
-Carpeta", "Batch" y "Video"): **Subir**. Marcás uno o más sitios destino —**Gofile**, **Bunkr**,
+Tiene su propia sección: **Subidas**. Marcás uno o más sitios destino —**Gofile**, **Bunkr**,
 **Filester** y/o **FileDitch**— y sube el mismo archivo a todos los que
 tildaste en un solo click; source es un archivo ya descargado (botón "⬆
-Subir" en cada fila de "Archivos", que te lleva directo a esta pestaña con
+Subir" en cada fila de "Archivos", que te lleva directo a esa sección con
 el archivo ya elegido) o uno nuevo desde el dispositivo.
 
 Bunkr y Filester requieren cuenta: al tildarlos aparece un bloque para
@@ -668,3 +654,12 @@ Ocho ejemplos reales para copiar según tu caso:
   un endpoint que hace básicamente lo mismo, y no ser equivalentes: la API
   vieja (v1) está bloqueada por un WAF comercial, la v2 no. Vale la pena
   buscar si hay una versión más nueva antes de descartar un sitio del todo.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q --tb=short -x
+```
+
+No usan red: el motor de descarga y los sitios van simulados.
