@@ -14,12 +14,15 @@ from werkzeug.utils import secure_filename
 
 from .. import sites  # noqa: F401  (import triggers site provider registration)
 from .. import proxy_sources
+from ..core.torrent import MAX_TORRENT_SIZE, TorrentError
+from ..utils import sanitize_filename
 from . import files as files_api
 from . import upload_sites
 from . import video_optimize
 from .jobs import JobManager
 from .upload_jobs import UploadManager
 from .ytdlp_jobs import YtdlpManager
+from .torrent_jobs import TorrentManager
 from .extension_jobs import ExtensionJobManager
 from .watchers import WatcherManager
 from . import download_history
@@ -37,6 +40,7 @@ app = Flask(__name__)
 manager = JobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 upload_manager = UploadManager(state_dir=STATE_DIR, tmp_dir=UPLOAD_TMP_DIR)
 ytdlp_manager = YtdlpManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
+torrent_manager = TorrentManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 extension_manager = ExtensionJobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 watcher_manager = WatcherManager(state_dir=STATE_DIR, job_manager=manager)
 
@@ -58,6 +62,14 @@ def _discard_staged(path):
         path.parent.rmdir()
     except OSError:
         pass
+
+
+def _target_dir(data):
+    """output_dir plus the optional `folder` subfolder (the "folder: name"
+    label a link had above it in the paste box)."""
+    base = data.get("output_dir") or OUTPUT_DIR
+    folder = (data.get("folder") or "").strip()
+    return str(Path(base) / sanitize_filename(folder)) if folder else base
 
 
 def _only_done():
@@ -773,7 +785,7 @@ def api_list_ytdlp_jobs():
 def api_create_ytdlp_job():
     data = request.get_json(silent=True) or {}
     try:
-        job = ytdlp_manager.create_job(data.get("url", ""), output_dir=data.get("output_dir") or None,
+        job = ytdlp_manager.create_job(data.get("url", ""), output_dir=_target_dir(data),
                                         proxy_mode=data.get("proxy_mode", "auto"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -828,6 +840,71 @@ def api_delete_ytdlp_job(job_id):
 def api_clear_finished_ytdlp():
     removed = ytdlp_manager.clear_finished(_only_done())
     return jsonify({"ok": True, "removed": removed})
+
+
+@app.get("/api/torrents/jobs")
+def api_list_torrent_jobs():
+    return jsonify([j.to_dict() for j in torrent_manager.list_jobs()])
+
+
+@app.post("/api/torrents/jobs")
+def api_create_torrent_job():
+    """JSON {"url": magnet or .torrent URL} or multipart with a .torrent in
+    "file"; both take output_dir, folder, hold and proxy_mode."""
+    upload = request.files.get("file")
+    data = request.form if upload else (request.get_json(silent=True) or {})
+    if data.get("proxy_mode") == "proxy":
+        # Never fall back to the real IP when a proxy was asked for.
+        return jsonify({"error": "Los torrents no pueden usar proxy. Cambia la opción Proxy para descargarlo con tu IP"}), 400
+    content = upload.read(MAX_TORRENT_SIZE + 1) if upload else None
+    if content and len(content) > MAX_TORRENT_SIZE:
+        return jsonify({"error": "El archivo .torrent es demasiado grande"}), 400
+    try:
+        job = torrent_manager.create_job(data.get("url"), content, _target_dir(data),
+                                         hold=str(data.get("hold")).lower() == "true")
+    except TorrentError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(job.to_dict()), 201
+
+
+@app.get("/api/torrents/jobs/<job_id>/log")
+def api_get_torrent_job_log(job_id):
+    job = torrent_manager.get(job_id)
+    if not job:
+        return jsonify({"error": "not found"}), 404
+    return job.log_text(), 200, {"Content-Type": "text/plain; charset=utf-8"}
+
+
+@app.post("/api/torrents/jobs/<job_id>/<any(start, retry):action>")
+def api_requeue_torrent_job(job_id, action):
+    try:
+        job = torrent_manager.start_job(job_id) if action == "start" else torrent_manager.retry_job(job_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(job.to_dict())
+
+
+@app.post("/api/torrents/jobs/<job_id>/cancel")
+def api_cancel_torrent_job(job_id):
+    if not torrent_manager.cancel(job_id):
+        return jsonify({"error": "job not cancellable (already finished, or not found)"}), 409
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/torrents/jobs/<job_id>")
+def api_delete_torrent_job(job_id):
+    try:
+        ok = torrent_manager.delete_job(job_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 409
+    if not ok:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({"ok": True})
+
+
+@app.post("/api/torrents/clear-finished")
+def api_clear_finished_torrents():
+    return jsonify({"ok": True, "removed": torrent_manager.clear_finished(_only_done())})
 
 
 _EXTENSION_HEADER_ALLOWLIST = {"referer", "origin", "user-agent", "cookie"}

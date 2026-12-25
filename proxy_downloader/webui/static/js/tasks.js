@@ -2,7 +2,7 @@
 // (sites, yt-dlp, browser extension, uploads) into one shape, polls them and
 // draws them grouped by what the user can do about them.
 import {
-  api, attempt, bytes, confirmDialog, copy, del, eta, filesHref, html, icon, iconBtn,
+  api, attempt, bytes, confirmDialog, copy, del, eta, filesHref, html, icon, iconBtn, join,
   onAct, openDialog, parentDir, patch, plural, post, relPath, speed,
 } from "./core.js";
 
@@ -12,7 +12,7 @@ const GROUP_OF = {
 }; // anything else is in progress
 const STATUS_TEXT = {
   queued: "En cola", resolving: "Buscando archivos", held: "En espera", fetching_proxies: "Buscando proxies",
-  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", cancelling: "Cancelando",
+  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", cancelling: "Cancelando",
   done: "Listo", done_with_errors: "Terminó con fallos", error: "Falló", failed: "Falló",
   cancelled: "Cancelado", skipped: "Ya lo tenías", needs_confirm: "Falta el archivo",
 };
@@ -64,6 +64,22 @@ function fromVideo(job) {
     status: job.status, msg: job.error, created: job.created_at,
     canRetry: ["error", "cancelled"].includes(job.status), hasLog: true,
     link: job.url, folder: relPath(job.output_dir),
+  };
+}
+
+function fromTorrent(job) {
+  const dir = relPath(job.output_dir);
+  return {
+    uid: `bt:${job.id}`, id: job.id, api: "/api/torrents/jobs", engine: "torrent",
+    name: job.name || job.source, sites: ["torrent"],
+    total: job.total, done: job.bytes_done, speed: job.speed_kb,
+    status: job.status, msg: job.error, created: job.created_at,
+    notes: [
+      job.multi ? plural(job.file_count, "archivo", "archivos") : null,
+      job.status === "running" ? (job.peers ? plural(job.peers, "par conectado", "pares conectados") : "Buscando pares") : null,
+    ],
+    canRetry: ["error", "cancelled"].includes(job.status), canStart: job.status === "held", hasLog: true,
+    link: job.source, folder: dir != null && job.multi ? join(dir, job.name) : dir,
   };
 }
 
@@ -160,10 +176,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 async function poll() {
   const offline = document.getElementById("offline");
   try {
-    const [site, video, ext, up] = await Promise.all(
-      ["/api/jobs", "/api/ytdlp/jobs", "/api/extension/jobs", "/api/uploads/jobs"].map((u) => api(u)));
+    const [site, video, ext, bt, up] = await Promise.all(
+      ["/api/jobs", "/api/ytdlp/jobs", "/api/extension/jobs", "/api/torrents/jobs", "/api/uploads/jobs"].map((u) => api(u)));
     const newest = (a, b) => b.created - a.created;
-    store.downloads = [...site.map(fromSite), ...video.map(fromVideo), ...ext.map(fromExtension)].sort(newest);
+    store.downloads = [...site.map(fromSite), ...video.map(fromVideo), ...ext.map(fromExtension), ...bt.map(fromTorrent)].sort(newest);
     store.uploads = fromUploads(up).sort(newest);
     store.ready = true;
     offline.hidden = true;
@@ -219,6 +235,7 @@ function card(t, open) {
     group === "done" ? null : STATUS_TEXT[t.status] || t.status,
     t.sites.join(", "),
     t.children ? (group === "done" ? plural(t.count ?? t.children.length, "archivo", "archivos") : `${t.doneCount ?? 0} de ${t.children.length} archivos`) : null,
+    ...(t.notes || []),
     t.total && pending && live ? `${bytes(t.done)} descargados` : t.total ? (live || (t.done && t.done < t.total) ? `${bytes(t.done)} de ${bytes(t.total)}` : bytes(t.total)) : null,
     live && t.speed ? speed(t.speed) : null,
     live && left ? `faltan ${left}` : null,
@@ -228,7 +245,7 @@ function card(t, open) {
     <div class="task-row">
       ${t.children
         ? html`<button type="button" class="icon-btn expand" data-act="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="Ver archivos">${icon("chevron")}</button>`
-        : html`<span class="task-ico">${icon({ video: "video", ext: "video", upload: "up" }[t.engine] || "file")}</span>`}
+        : html`<span class="task-ico">${icon({ video: "video", ext: "video", upload: "up", torrent: "magnet" }[t.engine] || "file")}</span>`}
       <div class="task-main">
         <div class="task-name" title="${t.name}">${t.name}</div>
         <div class="facts">${facts.map((f) => html`<span>${f}</span>`)}</div>
@@ -331,7 +348,7 @@ export function taskList(root, source, emptyText) {
   const each = (fn) => async (list) => { for (const t of list) await fn(t); };
   // Finished downloads go in one request per engine. Uploads don't: a batch
   // that partly failed is still listed, and its finished links must stay.
-  const CLEAR = { "/api/jobs": "/api/jobs/clear-finished", "/api/ytdlp/jobs": "/api/ytdlp/clear-finished", "/api/extension/jobs": "/api/extension/clear-finished" };
+  const CLEAR = { "/api/jobs": "/api/jobs/clear-finished", "/api/ytdlp/jobs": "/api/ytdlp/clear-finished", "/api/extension/jobs": "/api/extension/clear-finished", "/api/torrents/jobs": "/api/torrents/clear-finished" };
   const removeMany = async (list, group) => {
     if (group !== "done" || query || !list.every((t) => CLEAR[t.api])) return each(remove)(list);
     for (const url of new Set(list.map((t) => CLEAR[t.api]))) await post(url, { only_done: true });

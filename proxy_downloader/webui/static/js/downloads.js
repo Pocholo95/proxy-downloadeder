@@ -1,5 +1,5 @@
 // Descargas: paste box on top, task list below.
-import { api, attempt, html, onAct, patch, plural, post, toast } from "./core.js";
+import { api, attempt, html, icon, onAct, patch, plural, post, toast } from "./core.js";
 import { refreshNow, store, taskList } from "./tasks.js";
 
 const root = document.getElementById("view-descargas");
@@ -7,10 +7,12 @@ root.innerHTML = String(html`
   <h1 class="offscreen">Descargas</h1>
   <form class="composer" id="composer">
     <label class="offscreen" for="links">Enlaces para descargar</label>
-    <textarea id="links" rows="1" spellcheck="false" autocomplete="off" placeholder="Pega uno o varios enlaces, uno por línea"></textarea>
+    <textarea id="links" rows="1" spellcheck="false" autocomplete="off" placeholder="Pega enlaces o magnets, uno por línea"></textarea>
     <div class="chips" id="chips"></div>
     <div class="composer-foot">
       <button type="button" class="btn quiet" data-act="options" aria-expanded="false" aria-controls="options">Opciones</button>
+      <button type="button" class="btn quiet" data-act="pick-torrent">${icon("magnet")}Abrir .torrent</button>
+      <input type="file" id="torrent-input" accept=".torrent,application/x-bittorrent" multiple class="offscreen" tabindex="-1" aria-label="Archivos .torrent">
       <span class="form-error" id="composer-error" role="alert"></span>
       <button type="submit" class="btn primary" id="go">Descargar</button>
     </div>
@@ -45,6 +47,7 @@ api("/api/sites").then((sites) => {
 }).catch(() => {});
 
 const isLabel = (l) => /^folder\s*:/i.test(l);
+const isTorrent = (l) => /^magnet:\?/i.test(l) || /^https?:\/\/[^?#]+\.torrent([?#]|$)/i.test(l);
 const isUrl = (l) => /^https?:\/\//i.test(l);
 function siteOf(line) {
   const hit = domains.find(([d]) => line.toLowerCase().includes(d));
@@ -57,7 +60,7 @@ function drawChips() {
   const counts = new Map();
   for (const l of linkLines()) {
     const allVideo = form.engine.value === "video";
-    const kind = (!allVideo && siteOf(l)) || (isUrl(l) ? "video" : "ID");
+    const kind = isTorrent(l) ? "torrent" : (!allVideo && siteOf(l)) || (isUrl(l) ? "video" : "ID");
     counts.set(kind, (counts.get(kind) || 0) + 1);
   }
   patch($("chips"), html`${[...counts].map(([k, n]) => html`<span class="chip">${k}${n > 1 ? html` <b>${n}</b>` : ""}</span>`)}`);
@@ -80,19 +83,62 @@ form.mode.addEventListener("change", () => {
   $("go").textContent = { now: "Descargar", hold: "Agregar", watch: "Vigilar" }[form.mode.value];
 });
 onAct(form, {
+  "pick-torrent": () => $("torrent-input").click(),
   options(btn) {
     $("options").hidden = !$("options").hidden;
     btn.setAttribute("aria-expanded", String(!$("options").hidden));
   },
 });
 
+const common = () => ({ output_dir: form.output.value.trim() || null, proxy_mode: form.proxy.value });
+
+async function addTorrentFiles(files) {
+  const torrents = [...files].filter((f) => /\.torrent$/i.test(f.name));
+  if (!torrents.length) return toast("Solo se pueden abrir archivos .torrent", "error");
+  if (form.mode.value === "watch") return toast("Un torrent no se puede vigilar. Cambia la opción Al agregar", "error");
+  let added = 0;
+  for (const file of torrents) {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("hold", String(form.mode.value === "hold"));
+    for (const [k, v] of Object.entries(common())) if (v) fd.append(k, v);
+    if (await attempt(() => post("/api/torrents/jobs", fd))) added += 1;
+  }
+  if (added) toast(plural(added, "torrent agregado", "torrents agregados"));
+  refreshNow();
+}
+$("torrent-input").addEventListener("change", async (e) => {
+  await addTorrentFiles(e.target.files);
+  e.target.value = "";
+});
+form.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
+form.addEventListener("drop", (e) => {
+  if (!e.dataTransfer.files.length) return; // dragged text goes into the box as usual
+  e.preventDefault();
+  addTorrentFiles(e.dataTransfer.files);
+});
+
+// link -> the "folder: name" label above it. Site downloads apply the label
+// on the server; the other engines get it with each link.
+function labels() {
+  const out = new Map();
+  let folder = null;
+  for (const line of box.value.split("\n").map((l) => l.trim())) {
+    if (isLabel(line)) folder = line.replace(/^folder\s*:/i, "").split("#")[0].trim() || null;
+    else out.set(line, folder);
+  }
+  return out;
+}
+
 // Returns the lines that could not be added, as [line, reason].
 async function addDownloads() {
   const failed = [];
-  const common = { output_dir: form.output.value.trim() || null, proxy_mode: form.proxy.value };
-  let videos = linkLines();
-  if (form.engine.value !== "video") {
-    const body = { ...common, kind: "batch", value: box.value, speed: form.speed.value || null, hold: form.mode.value === "hold" };
+  const folderOf = labels();
+  const links = linkLines();
+  let videos = links.filter((l) => !isTorrent(l));
+  if (videos.length && form.engine.value !== "video") {
+    const value = box.value.split("\n").filter((l) => !isTorrent(l.trim())).join("\n");
+    const body = { ...common(), kind: "batch", value, speed: form.speed.value || null, hold: form.mode.value === "hold" };
     let result;
     try {
       result = await post("/api/downloads", body);
@@ -104,9 +150,11 @@ async function addDownloads() {
     videos = result.unsupported.filter(isUrl);
     failed.push(...result.unsupported.filter((l) => !isUrl(l)).map((l) => [l, "no es un enlace válido"]));
   }
-  for (const url of videos) {
-    try { await post("/api/ytdlp/jobs", { ...common, url }); } catch (err) { failed.push([url, err.message]); }
-  }
+  const send = async (api, url, extra) => {
+    try { await post(api, { ...common(), folder: folderOf.get(url), url, ...extra }); } catch (err) { failed.push([url, err.message]); }
+  };
+  for (const url of links.filter(isTorrent)) await send("/api/torrents/jobs", url, { hold: form.mode.value === "hold" });
+  for (const url of videos) await send("/api/ytdlp/jobs", url);
   return failed;
 }
 async function addWatchers() {

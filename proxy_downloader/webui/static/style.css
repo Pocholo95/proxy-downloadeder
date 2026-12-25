@@ -97,6 +97,8 @@ input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(-
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { border: 0; padding: 6px 4px; background: transparent; resize: none; font-size: 1.08rem; outline: none; min-height: 38px; }
 .composer-foot { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.composer-foot { flex-wrap: wrap; }
+.composer-foot .btn.quiet { padding: 0 8px; margin-right: -4px; }
 .form-error { flex: 1; color: var(--bad); overflow-wrap: anywhere; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips:empty { display: none; }
@@ -227,6 +229,7 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
   #nav a:hover { background: none; }
   .badge { position: absolute; top: 0; left: calc(50% + 4px); min-width: 17px; padding: 0 4px; font-size: .68rem; line-height: 17px; }
   .task-row { flex-wrap: wrap; }
+  .composer .btn.primary { width: 100%; }
   .task-row > .acts { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .group[data-group=done] .task-row > .acts { width: auto; }
   .group[data-group=done] .task-row > .acts > a { display: none; }

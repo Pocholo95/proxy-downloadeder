@@ -655,6 +655,19 @@ Ocho ejemplos reales para copiar según tu caso:
   vieja (v1) está bloqueada por un WAF comercial, la v2 no. Vale la pena
   buscar si hay una versión más nueva antes de descartar un sitio del todo.
 
+## Torrents
+
+En la caja de Descargas se pegan enlaces magnet o de un `.torrent`; el botón
+"Abrir .torrent" (o arrastrarlo a la caja) sube el archivo. Los baja aria2, con
+hasta 3 a la vez, y se pueden dejar en espera, cancelar y reanudar.
+
+- **Usan tu IP real**, visible para los demás pares. Con el proxy en "Usar
+  siempre" se rechazan, en vez de ignorar esa opción.
+- Al completarse no se siguen compartiendo; mientras bajan, sí se sube a otros.
+- Tras 10 minutos sin actividad fallan, conservando lo descargado.
+- Se baja el torrent entero, no se eligen archivos sueltos.
+- No hace falta abrir puertos: sin ellos solo hay menos pares disponibles.
+
 ## Tests
 
 ```bash
