@@ -21,7 +21,7 @@ from .config import MIN_SPEED_KB, MAX_CHECK_THREADS, CACHE_FILE
 from .core import registry
 from .core.downloader import download_file, download_direct, download_direct_requests
 from .ui import console
-from .utils import folder_dir, sanitize_filename, comment_batch_line
+from .utils import folder_dir, is_same_file, sanitize_filename, comment_batch_line
 
 
 def _ensure_config_files():
@@ -141,8 +141,7 @@ def _resolve_folder_jobs(provider, folder_id, output_dir):
         part_path  = Path(str(local_path) + ".part")
         if local_path.exists():
             expected = size_cache.get(fid, 0)
-            actual   = local_path.stat().st_size
-            if expected and actual != expected:
+            if expected and not is_same_file(local_path, expected):
                 local_path.rename(part_path)
                 part_mb = part_path.stat().st_size / (1024 * 1024)
                 exp_mb  = expected / (1024 * 1024)

@@ -55,6 +55,10 @@ class SiteProvider(ABC):
     #: instead.
     use_aria2_by_default = True
 
+    #: How many files of this site the web UI downloads at once, unless the
+    #: user sets another number. More than one only where it's known to work.
+    max_downloads_by_default = 1
+
     def owns(self, line):
         """Return True if this provider recognizes the given line (URL or ID).
 

@@ -27,7 +27,7 @@ def folder_dir_name(folder_id):
     return sanitize_filename(folder_id) if os.name == "nt" else folder_id
 
 
-def _is_same_file(path, size):
+def is_same_file(path, size):
     """Whether a file on disk can be the remote one of that size. Videos get
     some margin: they're remuxed after downloading, which changes it a bit."""
     margin = 0.02 * (size or 0) if path.suffix.lower() in (".mp4", ".m4v", ".mov") else 0
@@ -47,7 +47,7 @@ def folder_dir(provider, folder_id, base):
 
     def free(path):
         files = ((path / sanitize_filename(f), size) for f, size in sizes.items())
-        return all(_is_same_file(f, size) for f, size in files if f.exists())
+        return all(is_same_file(f, size) for f, size in files if f.exists())
 
     if not name:
         return base if free(base) else by_id

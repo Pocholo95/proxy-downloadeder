@@ -37,6 +37,7 @@ class ProxyPool:
         self.cache            = cache
         self.available        = []
         self.lock             = threading.Lock()
+        self.reload_lock      = threading.Lock()
         self.reload_count     = 0
         self.last_reload_time = time.time()
         self.tested_count     = 0
@@ -59,7 +60,7 @@ class ProxyPool:
         console.print(f"[cyan]🔍 Validating {len(proxies_to_test)} proxies...[/cyan]")
         working = []
         with Progress("[progress.description]{task.description}", BarColumn(),
-                      "[progress.percentage]{task.percentage:>3.0f}%", console=console) as bar:
+                      "[progress.percentage]{task.percentage:>3.0f}%", console=console.current) as bar:
             task = bar.add_task("Validating proxies", total=len(proxies_to_test))
             with ThreadPoolExecutor(max_workers=MAX_VAL_THREADS) as ex:
                 futures = {ex.submit(self._validate_one, p): p for p in proxies_to_test}
@@ -125,11 +126,15 @@ class ProxyPool:
         with self.lock:
             if self.available:
                 return self.available.pop(0)
-        console.print("[yellow]⚠  No proxies available, reloading...[/yellow]")
-        if self._reload():
+        with self.reload_lock:
             with self.lock:
-                if self.available:
+                if self.available:  # another download reloaded it meanwhile
                     return self.available.pop(0)
+            console.print("[yellow]⚠  No proxies available, reloading...[/yellow]")
+            if self._reload():
+                with self.lock:
+                    if self.available:
+                        return self.available.pop(0)
         return None
 
     def mark_working(self, proxy):

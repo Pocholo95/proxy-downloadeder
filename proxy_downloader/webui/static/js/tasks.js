@@ -13,7 +13,7 @@ const GROUP_OF = {
 }; // anything else is in progress
 const STATUS_TEXT = {
   queued: "En cola", resolving: "Buscando archivos", held: "En espera", fetching_proxies: "Buscando proxies",
-  running: "Descargando", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", stalled: "Esperando a alguien que lo comparta", seeding: "Compartiendo", cancelling: "Cancelando",
+  running: "Descargando", waiting: "Esperando turno", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", stalled: "Esperando a alguien que lo comparta", seeding: "Compartiendo", cancelling: "Cancelando",
   done: "Listo", done_with_errors: "Terminó con fallos", error: "Falló", failed: "Falló",
   cancelled: "Cancelado", skipped: "Ya lo tenías", needs_confirm: "Falta el archivo",
 };
@@ -31,7 +31,7 @@ const isFailed = (it) => it.status === "failed" || it.status === "cancelled";
 function fromSite(job) {
   const items = job.items || [];
   const one = items.length === 1 ? items[0] : null;
-  const running = items.find((it) => it.status === "running");
+  const running = items.filter((it) => it.status === "running");
   const lines = job.input.split("\n").map((l) => l.trim()).filter(Boolean);
   const label = lines.find((l) => /^folder\s*:/i.test(l));
   const links = lines.filter((l) => !l.startsWith("#") && !/^folder\s*:/i.test(l));
@@ -42,8 +42,8 @@ function fromSite(job) {
     uid: `site:${job.id}`, id: job.id, api: "/api/jobs", engine: "site",
     name: one ? one.filename || one.hint_name || one.file_id : links.length > 1 ? batchName : links[0] || oneLine(job.input),
     sites: [...new Set(items.map((it) => it.site))],
-    total: sum(items, "total"), done: sum(items, "bytes_done"), speed: running?.speed_kb || 0,
-    status: job.status, msg: job.error || one?.message, created: job.created_at,
+    total: sum(items, "total"), done: sum(items, "bytes_done"), speed: sum(running, "speed_kb"),
+    status: job.status === "running" && !running.length ? "waiting" : job.status, msg: job.error || one?.message, created: job.created_at,
     count: items.length, doneCount: items.filter((it) => it.status === "done" || it.status === "skipped").length,
     canRetry: ended && job.status !== "done" && (items.some(isFailed) || !items.length || job.unresolved?.length > 0),
     canStart: job.status === "held", hasLog: true,

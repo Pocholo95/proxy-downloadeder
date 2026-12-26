@@ -6,11 +6,11 @@ this module is just an alternate front-end that runs jobs on a background
 worker thread instead of blocking a terminal, and reports progress through
 `progress_cb` instead of a live rich console.
 
-Jobs run one at a time, in submission order, on a single worker thread —
-same as running the CLI repeatedly. That keeps the shared `console` redirect
-below (needed so rich's colored/live output doesn't corrupt itself across
-concurrent jobs) trivially safe, and matches the CLI's own behavior of
-downloading one file after another.
+Three kinds of threads share the work. The resolver reads links in submission
+order, one job at a time, to find their files. The dispatcher then starts
+those files, each on its own thread, while there is room for them: at most
+`max_downloads` in total and each site's own limit. Every thread redirects
+`console` to the log of its job.
 
 Job history (including logs) is persisted to state_dir/jobs.json after every
 meaningful state change, so it survives container restarts/redeploys — any
@@ -34,7 +34,7 @@ from .. import site_prefs
 from ..cli import _resolve_folder_jobs, _job_uses_proxy, FOLDER_LABEL_RE
 from ..config import MIN_SPEED_KB
 from ..core import registry
-from ..core.downloader import download_file, download_direct, download_direct_requests
+from ..core.downloader import Cancelled, download_file, download_direct, download_direct_requests
 from .. import proxy_sources
 from ..ui import console
 from ..utils import sanitize_filename
@@ -46,6 +46,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 TERMINAL_STATUSES = {"done", "done_with_errors", "error", "cancelled"}
 INFLIGHT_STATUSES = {"queued", "resolving", "fetching_proxies", "running", "cancelling"}
 MAX_HISTORY = 300
+DEFAULT_MAX_DOWNLOADS = 3
+MAX_DOWNLOADS = 20
 
 
 def _wants_aria2(provider):
@@ -55,6 +57,22 @@ def _wants_aria2(provider):
     path is always plain `requests` regardless of this)."""
     override = site_prefs.get_aria2_override(provider.name)
     return provider.use_aria2_by_default if override is None else override
+
+
+def _clean_max(value):
+    try:
+        number = int(str(value))
+    except ValueError:
+        number = 0
+    if not 1 <= number <= MAX_DOWNLOADS:
+        raise ValueError(f"Las descargas a la vez van de 1 a {MAX_DOWNLOADS}")
+    return number
+
+
+def _dest_key(item):
+    """What identifies the file an item writes, or None while unknown."""
+    name = item["hint_name"] or item["filename"]
+    return str(Path(item["dest_dir"]) / sanitize_filename(name)).lower() if name else None
 
 
 def _strip_ansi(text):
@@ -137,6 +155,13 @@ class Job:
         self.log_lines = deque(maxlen=2000)
         self.lock = threading.RLock()
         self.cancel_event = threading.Event()
+        self.ready = False              # files known, waiting for the dispatcher
+        self.proxy_pool = None
+        self.proxy_pool_fetched = False
+        self.proxy_lock = threading.Lock()
+
+    def proxy_args(self):
+        return SimpleNamespace(no_proxy=(self.proxy_mode == "no-proxy"), proxy=(self.proxy_mode == "proxy"))
 
     def _append_log(self, line):
         if line.strip():
@@ -207,12 +232,47 @@ class JobManager:
         self._preset_items = {}
         self._meta_lock = threading.Lock()
         self._queue = queue.Queue()
+        self._settings_file = self.state_dir / "download_settings.json"
+        self.max_downloads = self._load_max_downloads()
+        # Taken before any job.lock, never while holding one.
+        self._slots = threading.Lock()
+        self._ready = []                # jobs with files left to start
+        self._active = []               # (job, item) downloading now
+        self._wake = threading.Event()
+        self._unsaved = False
+        self._pool_lock = threading.Lock()
 
         self._ensure_config_files()
         self._load_persisted_jobs()
 
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="job-worker")
         self._worker.start()
+        threading.Thread(target=self._dispatch_loop, daemon=True, name="job-dispatcher").start()
+
+    # ── simultaneous downloads ──
+    def _load_max_downloads(self):
+        try:
+            return _clean_max(json.loads(self._settings_file.read_text())["max_downloads"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return DEFAULT_MAX_DOWNLOADS
+
+    def set_max_downloads(self, value):
+        value = _clean_max(value)
+        tmp = self._settings_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"max_downloads": value}))
+        tmp.replace(self._settings_file)
+        self.max_downloads = value
+        self._wake.set()
+
+    @staticmethod
+    def _site_limit(provider):
+        return site_prefs.get_max_downloads(provider.name) or provider.max_downloads_by_default
+
+    def set_site_max_downloads(self, name, value):
+        if name not in {p.name for p in registry.all_providers()}:
+            raise ValueError(f"Unknown site: {name}")
+        site_prefs.set_max_downloads(name, None if value in (None, "") else _clean_max(value))
+        self._wake.set()
 
     # ── site config (mirrors cli.py --list-sites / --enable-proxy) ──
     def _ensure_config_files(self):
@@ -236,6 +296,8 @@ class JobManager:
                 "default_use_aria2": p.use_aria2_by_default,
                 "aria2_override": aria2_override,
                 "effective_use_aria2": aria2_effective,
+                "default_max_downloads": p.max_downloads_by_default,
+                "max_downloads": site_prefs.get_max_downloads(p.name),
             })
         return out
 
@@ -302,6 +364,12 @@ class JobManager:
                         it["message"] = it.get("message") or "Interrumpido"
             self.jobs[job.id] = job
             self.order.append(job.id)
+
+    def _persist_soon(self):
+        """For callers holding a job.lock: _persist() takes _meta_lock and then
+        every job.lock, so calling it there could deadlock."""
+        self._unsaved = True
+        self._wake.set()
 
     def _persist(self):
         with self._meta_lock:
@@ -431,6 +499,7 @@ class JobManager:
         with job.lock:
             if job.status in ("queued", "held"):
                 job.status = "cancelled"
+                job.ready = False
                 job.finished_at = time.time()
                 for it in job.items:
                     if it["status"] == "queued":
@@ -441,6 +510,7 @@ class JobManager:
             else:
                 return False
         self._persist()
+        self._wake.set()
         return True
 
     def start_held_job(self, job_id):
@@ -515,7 +585,7 @@ class JobManager:
 
         Only the failed/cancelled entries get rebuilt (fresh provider
         reference + reset progress, via _mk_item); anything that already
-        succeeded stays untouched in job.items, and _run_job()'s main loop
+        succeeded stays untouched in job.items, and the dispatcher
         skips any item still marked "done" instead of redownloading it."""
         src = self.jobs.get(job_id)
         if not src:
@@ -524,8 +594,8 @@ class JobManager:
             if item_index is not None and src.status in ("queued", "fetching_proxies", "running"):
                 # The job is still going (some other file is downloading):
                 # swap just this failed item for a fresh queued one in
-                # place -- _run_job re-reads its queue every pass, so the
-                # worker picks it up without re-queueing the whole job.
+                # place -- the dispatcher re-reads the items every pass, so
+                # it gets picked up without re-queueing the whole job.
                 if not 0 <= item_index < len(src.items):
                     raise ValueError("Item not found")
                 it = src.items[item_index]
@@ -535,7 +605,7 @@ class JobManager:
                 if not provider:
                     raise ValueError("Sitio no reconocido")
                 src.items[item_index] = self._mk_item(provider, it["file_id"], it.get("hint_name"), it["dest_dir"])
-                self._persist()
+                self._persist_soon()
                 return src
             if src.status not in TERMINAL_STATUSES or src.status == "done":
                 raise ValueError("Solo se puede reintentar un trabajo terminado con fallos")
@@ -607,7 +677,7 @@ class JobManager:
                         it["status"] == "needs_confirm" for it in job.items):
                     failed = sum(1 for it in job.items if it["status"] == "failed")
                     job.status = "done" if failed == 0 else "done_with_errors"
-                self._persist()
+                self._persist_soon()
                 return job
 
             # redownload
@@ -634,7 +704,7 @@ class JobManager:
         self._queue.put(job.id)
         return job
 
-    # ── worker ──
+    # ── resolver: turns links into files, one job at a time ──
     def _worker_loop(self):
         while True:
             job_id = self._queue.get()
@@ -644,13 +714,14 @@ class JobManager:
             with job.lock:
                 # Cancelled meanwhile, or a stale duplicate entry (cancelled
                 # and retried before the first one was picked up).
-                if job.status != "queued":
+                if job.status != "queued" or job.ready:
                     continue
                 job.status = "resolving"
                 job.started_at = time.time()
             self._persist()
             try:
-                self._run_job(job)
+                with console.redirect(_JobLogWriter(job)):
+                    self._prepare(job)
             except Exception as e:
                 job.log(f"FATAL: {type(e).__name__}: {e}")
                 with job.lock:
@@ -658,199 +729,270 @@ class JobManager:
                     job.error = f"{type(e).__name__}: {e}"
                     job.finished_at = time.time()
                     _fail_stranded_items(job)
-                self._persist()
-
-    def _run_job(self, job):
-        writer = _JobLogWriter(job)
-        old_file = console.file
-        console.file = writer
-        try:
-            Path(job.output_dir).mkdir(parents=True, exist_ok=True)
-
-            with self._meta_lock:
-                preset = self._preset_items.pop(job.id, None)
-            items = preset if preset is not None else self._build_items(job)
-
-            with job.lock:
-                job.items = items
-                if job.unresolved:
-                    job.error = "No se pudo leer: " + ", ".join(job.unresolved)
             self._persist()
+
+    def _prepare(self, job):
+        """Leaves the job with its files known, and waiting for a slot."""
+        Path(job.output_dir).mkdir(parents=True, exist_ok=True)
+
+        with self._meta_lock:
+            preset = self._preset_items.pop(job.id, None)
+        items = preset if preset is not None else self._build_items(job)
+
+        # Items kept as-is across a retry/resolve (already done/skipped)
+        # or reloaded from jobs.json lost their live `provider` object
+        # (to_dict() strips it before persisting) -- reattach it here,
+        # once, for every path that hands over a preset list.
+        for it in items:
+            if it.get("provider") is None:
+                it["provider"] = registry.get(it["site"])
+                if it["provider"] is None and it["status"] not in ("done", "skipped"):
+                    it["status"] = "failed"
+                    it["message"] = f"El sitio '{it['site']}' ya no está disponible"
+
+        with job.lock:
+            job.items = items
+            job.proxy_pool = None
+            job.proxy_pool_fetched = False
+            cancelled = job.cancel_event.is_set()
+            if job.unresolved:
+                job.error = "No se pudo leer: " + ", ".join(job.unresolved)
             if not items:
-                with job.lock:
-                    if job.cancel_event.is_set():
-                        job.status = "cancelled"
-                    elif job.already_complete and not job.error:
-                        job.status = "done"
-                    else:
-                        job.status = "error"
-                        job.error = job.error or "No se encontraron archivos para descargar"
-                    job.finished_at = time.time()
-                self._persist()
+                if cancelled:
+                    job.status = "cancelled"
+                elif job.already_complete and not job.error:
+                    job.status = "done"
+                else:
+                    job.status = "error"
+                    job.error = job.error or "No se encontraron archivos para descargar"
+                job.finished_at = time.time()
                 return
-
-            # A cancel that arrived while resolving wins over the hold: it
-            # falls through to the main loop, which marks everything cancelled.
-            if job.hold and not job.cancel_event.is_set():
-                with job.lock:
-                    job.status = "held"
-                    job.hold = False
-                self._persist()
+            # A cancel that arrived while resolving wins over the hold: the
+            # dispatcher marks everything cancelled.
+            if job.hold and not cancelled:
+                job.status = "held"
+                job.hold = False
                 return
+            if not cancelled:
+                job.status = "queued"
+            job.ready = True
+        with self._slots:
+            if job not in self._ready:
+                self._ready.append(job)
+        self._wake.set()
 
-            args = SimpleNamespace(no_proxy=(job.proxy_mode == "no-proxy"),
-                                    proxy=(job.proxy_mode == "proxy"))
+    # ── dispatcher: starts files as the limits allow ──
+    def _dispatch_loop(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            unsaved, self._unsaved = self._unsaved, False
+            try:
+                if self._dispatch() or unsaved:
+                    self._persist()
+            except Exception as e:
+                console.print(f"[red]✗ Dispatcher: {type(e).__name__}: {e}[/red]")
 
-            with job.lock:
-                job.status = "running"
-            self._persist()
-
-            # Fetched at most once per job, lazily -- only the first time an
-            # item that actually wants a proxy comes up, not eagerly for the
-            # whole job. A big public proxy list takes a while to fetch and
-            # validate; a batch that mixes a direct site (Bunkr) with a
-            # proxy-by-default one (Pixeldrain/Gofile/Filester) shouldn't
-            # make the direct one sit through that wait it never needed.
-            proxy_pool = None
-            proxy_pool_fetched = False
-
-            def ensure_proxy_pool():
-                nonlocal proxy_pool, proxy_pool_fetched
-                if proxy_pool_fetched:
-                    return
-                proxy_pool_fetched = True
+    def _dispatch(self):
+        """One pass over the waiting jobs, oldest first. A job whose site is
+        full doesn't hold back the ones behind it. Returns whether anything
+        changed."""
+        changed = False
+        limits = {}
+        with self._slots:
+            for job in list(self._ready):
                 with job.lock:
-                    job.status = "fetching_proxies"
-                self._persist()
-                proxy_pool, error = proxy_sources.build_pool(str(self.state_dir / "working_proxies.json"))
-                if error:
-                    job.log(error)
-                with job.lock:
-                    job.status = "running"
-                self._persist()
-
-            # Items kept as-is across a retry/resolve (already done/skipped)
-            # or reloaded from jobs.json lost their live `provider` object
-            # (to_dict() strips it before persisting) -- reattach it here,
-            # once, for every path that hands _run_job a preset list.
-            for it in items:
-                if it.get("provider") is None:
-                    it["provider"] = registry.get(it["site"])
-                    if it["provider"] is None and it["status"] not in ("done", "skipped"):
-                        it["status"] = "failed"
-                        it["message"] = f"El sitio '{it['site']}' ya no está disponible"
-
-            # Re-read the queue each pass instead of iterating one fixed
-            # snapshot: retry_job(item_index=...) can rebuild a failed item
-            # as "queued" while this job is still running (the per-file
-            # retry icon), and it has to be picked up here. The "nothing
-            # left" check and the terminal status are set under the same
-            # lock that retry takes, so a retry either lands before this
-            # sees it or finds the job already finished (and re-queues it
-            # the normal way) -- never stranded in between.
-            while True:
-                with job.lock:
-                    pending = [it for it in job.items if it["status"] == "queued"]
-                    if job.cancel_event.is_set() or not pending:
-                        if job.cancel_event.is_set():
-                            job.status = "cancelled"
-                            # Items that never got their turn are cancelled
-                            # too, so they show (and take) a retry like the
-                            # one that was interrupted mid-download.
-                            for it in job.items:
-                                if it["status"] == "queued":
-                                    it["status"] = "cancelled"
-                        else:
-                            # needs_confirm counts as "not actually done" the same
-                            # way failed does -- an item still waiting on the user's
-                            # redownload/omitir choice (see resolve_item()) shouldn't
-                            # make the whole job read as a clean "done".
-                            failed = sum(1 for it in job.items if it["status"] in ("failed", "needs_confirm"))
-                            job.status = "done" if failed == 0 and not job.unresolved else "done_with_errors"
-                        job.finished_at = time.time()
-                        break
-                # Direct items process first within this same run (stable sort:
-                # relative order among items that agree on wants_proxy is kept)
-                # so they're never stuck waiting behind a proxy fetch/validation
-                # a *different* item in the same job triggers.
-                ordered_items = sorted(pending, key=lambda it: bool(it["provider"]) and _job_uses_proxy(it["provider"], args))
-                for item in ordered_items:
-                    if job.cancel_event.is_set():
-                        break
-                    if item["status"] in ("done", "skipped", "needs_confirm", "failed", "cancelled"):
-                        # done/failed/cancelled: an in-place retry_job() only
-                        # rebuilds the items it was asked to retry (all the
-                        # failed ones, or just one) -- everything else stays in
-                        # this same list as it was and shouldn't run again.
-                        # skipped: _apply_history() already found this exact
-                        # file on disk. needs_confirm: _apply_history() found a
-                        # stale record for a file that's now missing -- left
-                        # for the user to resolve via the item's own actions in
-                        # the UI (see resolve_item()) rather than downloaded or
-                        # skipped automatically either way.
+                    if not job.ready:  # cancelled while it waited
+                        self._ready.remove(job)
                         continue
-                    provider = item["provider"]
-                    # Gone if the user deleted the folder (e.g. from Archivos)
-                    # between the original run and this retry.
-                    Path(item["dest_dir"]).mkdir(parents=True, exist_ok=True)
-                    wants_proxy = _job_uses_proxy(provider, args)
-                    if wants_proxy:
-                        ensure_proxy_pool()
-                    use_proxy = proxy_pool is not None and wants_proxy
-                    use_aria2 = not use_proxy and not wants_proxy and _wants_aria2(provider)
-                    with job.lock:
+                    if job.cancel_event.is_set():
+                        # Items that never got their turn are cancelled too,
+                        # so they show (and take) a retry like the ones that
+                        # were interrupted mid-download.
+                        for it in job.items:
+                            if it["status"] == "queued":
+                                it["status"] = "cancelled"
+                    pending = [it for it in job.items if it["status"] == "queued"]
+                    if not pending and not any(j is job for j, _ in self._active):
+                        # Decided under the lock retry_job() takes: a retry
+                        # either lands before this, or finds the job finished
+                        # and re-queues it the normal way.
+                        self._finish(job)
+                        self._ready.remove(job)
+                        changed = True
+                        continue
+                    # Direct files first (stable sort), so they don't wait for
+                    # the proxies another file of the same job needs.
+                    for item in sorted(pending, key=lambda it: _job_uses_proxy(it["provider"], job.proxy_args())):
+                        if len(self._active) >= self.max_downloads:
+                            break
+                        site = item["site"]
+                        if site not in limits:
+                            limits[site] = self._site_limit(item["provider"])
+                        if sum(it["site"] == site for _, it in self._active) >= limits[site]:
+                            continue
+                        if any((it["site"], it["file_id"]) == (site, item["file_id"]) for _, it in self._active):
+                            continue  # same file from another job: wait and it'll be on disk
+                        self._avoid_name_clash(item)
                         item["status"] = "running"
-                        item["mode"] = "proxy" if wants_proxy else "direct"
-                        # aria2 has no way to hop proxies mid-download, so the
-                        # proxy-rotation path stays on plain `requests` (see
-                        # core/downloader.py); the no-proxy path gets aria2
-                        # unless the site opted out (use_aria2_by_default=False,
-                        # e.g. Bunkr -- see sites/bunkr.py), in which case it's
-                        # also plain `requests`, just single-connection/no-pool.
-                        item["engine"] = "aria2" if use_aria2 else "requests"
-                    self._persist()
+                        if job.status == "queued":
+                            job.status = "running"
+                            job.started_at = time.time()
+                        self._active.append((job, item))
+                        changed = True
+                        threading.Thread(target=self._run_item, args=(job, item), daemon=True,
+                                         name=f"download-{site}").start()
+        return changed
 
-                    cb = self._make_progress_cb(job, item)
-                    if use_proxy:
-                        ok, code = download_file(provider, item["file_id"], proxy_pool,
-                                                  item["dest_dir"], job.speed, item["hint_name"],
-                                                  progress_cb=cb, cancel_event=job.cancel_event)
-                    elif wants_proxy:
-                        # site/job wanted a proxy but none are available — don't
-                        # silently fall back to the real IP.
-                        ok, code = False, None
-                        with job.lock:
-                            item["message"] = "No proxies available"
-                    elif use_aria2:
-                        ok, code = download_direct(provider, item["file_id"], item["dest_dir"],
-                                                    item["hint_name"], progress_cb=cb,
-                                                    cancel_event=job.cancel_event)
-                    else:
-                        ok, code = download_direct_requests(provider, item["file_id"], item["dest_dir"],
-                                                              item["hint_name"], progress_cb=cb,
-                                                              cancel_event=job.cancel_event)
+    @staticmethod
+    def _finish(job):
+        if job.cancel_event.is_set():
+            job.status = "cancelled"
+        else:
+            # needs_confirm counts as "not actually done" the same
+            # way failed does -- an item still waiting on the user's
+            # redownload/omitir choice (see resolve_item()) shouldn't
+            # make the whole job read as a clean "done".
+            failed = sum(1 for it in job.items if it["status"] in ("failed", "needs_confirm"))
+            job.status = "done" if failed == 0 and not job.unresolved else "done_with_errors"
+        job.finished_at = time.time()
+        job.ready = False
 
-                    with job.lock:
-                        if code == "cancelled":
-                            item["status"] = "cancelled"
-                        else:
-                            item["status"] = "done" if ok else "failed"
-                            # The last "downloading" progress report is throttled
-                            # to once/second, so the final bytes written after
-                            # that tick never get reflected — snap to 100%.
-                            if ok and item["total"]:
-                                item["bytes_done"] = item["total"]
-                        item["code"] = code
-                    self._persist()
+    def _avoid_name_clash(self, item):
+        """Renames a file that would be written over a different one with the
+        same name: one downloading right now, or one that another link left
+        there after this job looked at the folder."""
+        name = item["hint_name"] or item["filename"]
+        if not name:
+            return  # known once the site answers, see _run_item()
+        name = sanitize_filename(name)
+        if self._name_taken(item, name):
+            stem, ext, n = Path(name).stem, Path(name).suffix, 2
+            while (self._name_taken(item, f"{stem} ({n}){ext}")
+                   or Path(item["dest_dir"], f"{stem} ({n}){ext}").exists()):
+                n += 1
+            item["hint_name"] = item["filename"] = f"{stem} ({n}){ext}"
 
-                    if ok and code != "cancelled":
-                        if item.get("path"):
-                            download_history.record(self.state_dir, item["site"], item["file_id"], item["path"])
-                        self._maybe_optimize(item)
+    def _name_taken(self, item, name):
+        path = Path(item["dest_dir"], name)
+        if any(it is not item and _dest_key(it) == str(path).lower() for _, it in self._active):
+            return True
+        if not path.exists():
+            return False
+        owner = download_history.owner_of(self.state_dir, path)
+        return owner is not None and owner != (item["site"], item["file_id"])
 
+    def _ensure_proxy_pool(self, job):
+        """Fetched at most once per job, and only when a file that wants a
+        proxy comes up: a big public list takes a while to validate, and
+        direct files shouldn't sit through it."""
+        with job.proxy_lock:
+            if job.proxy_pool_fetched:
+                return job.proxy_pool
+            with job.lock:
+                if job.status == "running":
+                    job.status = "fetching_proxies"
             self._persist()
+            with self._pool_lock:  # the second job finds the list already validated
+                pool, error = proxy_sources.build_pool(str(self.state_dir / "working_proxies.json"))
+            if error:
+                job.log(error)
+            with job.lock:
+                if job.status == "fetching_proxies":
+                    job.status = "running"
+                job.proxy_pool, job.proxy_pool_fetched = pool, True
+            self._persist()
+            return pool
+
+    def _run_item(self, job, item):
+        try:
+            with console.redirect(_JobLogWriter(job)):
+                self._download_item(job, item)
+        except Exception as e:
+            job.log(f"FATAL: {type(e).__name__}: {e}")
+            with job.lock:
+                if item["status"] == "running":
+                    item["status"] = "failed"
+                    item["message"] = f"{type(e).__name__}: {e}"
         finally:
-            console.file = old_file
+            with self._slots:
+                self._active = [(j, it) for j, it in self._active if it is not item]
+            self._persist()
+            self._wake.set()
+
+    def _download_item(self, job, item):
+        # Another job may have just downloaded this same file.
+        saved = download_history.lookup(self.state_dir, item["site"], item["file_id"])
+        if saved and Path(saved).is_file():
+            with job.lock:
+                self._apply_history(item)
+            return
+        provider = item["provider"]
+        # Gone if the user deleted the folder (e.g. from Archivos)
+        # between the original run and this retry.
+        Path(item["dest_dir"]).mkdir(parents=True, exist_ok=True)
+        wants_proxy = _job_uses_proxy(provider, job.proxy_args())
+        use_aria2 = not wants_proxy and _wants_aria2(provider)
+        with job.lock:
+            item["mode"] = "proxy" if wants_proxy else "direct"
+            # aria2 has no way to hop proxies mid-download, so the
+            # proxy-rotation path stays on plain `requests` (see
+            # core/downloader.py); the no-proxy path gets aria2
+            # unless the site opted out (use_aria2_by_default=False,
+            # e.g. Bunkr -- see sites/bunkr.py), in which case it's
+            # also plain `requests`, just single-connection/no-pool.
+            item["engine"] = "aria2" if use_aria2 else "requests"
+        proxy_pool = self._ensure_proxy_pool(job) if wants_proxy else None
+        self._persist()
+
+        progress = self._make_progress_cb(job, item)
+        clash = False
+
+        def cb(status, **info):
+            # A link without a known name turned out to be called like another
+            # file: give the slot back, and the dispatcher starts it again
+            # under another name.
+            nonlocal clash
+            if info.get("filename") and not item["hint_name"] and not item["filename"]:
+                with self._slots:
+                    clash = self._name_taken(item, info["filename"])
+                    with job.lock:
+                        item["filename"] = info["filename"]
+                if clash:
+                    raise Cancelled()
+            progress(status, **info)
+
+        if proxy_pool is not None:
+            ok, code = download_file(provider, item["file_id"], proxy_pool,
+                                      item["dest_dir"], job.speed, item["hint_name"],
+                                      progress_cb=cb, cancel_event=job.cancel_event)
+        elif wants_proxy:
+            # site/job wanted a proxy but none are available — don't
+            # silently fall back to the real IP.
+            ok, code = False, None
+            with job.lock:
+                item["message"] = "No proxies available"
+        else:
+            engine = download_direct if use_aria2 else download_direct_requests
+            ok, code = engine(provider, item["file_id"], item["dest_dir"], item["hint_name"],
+                               progress_cb=cb, cancel_event=job.cancel_event)
+
+        with job.lock:
+            if code == "cancelled":
+                item["status"] = "queued" if clash and not job.cancel_event.is_set() else "cancelled"
+            else:
+                item["status"] = "done" if ok else "failed"
+                # The last "downloading" progress report is throttled
+                # to once/second, so the final bytes written after
+                # that tick never get reflected — snap to 100%.
+                if ok and item["total"]:
+                    item["bytes_done"] = item["total"]
+            item["code"] = code
+
+        if ok and code != "cancelled":
+            if item.get("path"):
+                download_history.record(self.state_dir, item["site"], item["file_id"], item["path"])
+            self._maybe_optimize(item)
 
     def _maybe_optimize(self, item):
         """Best-effort faststart remux right after a successful download —

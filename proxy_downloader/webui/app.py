@@ -100,6 +100,27 @@ def api_set_site_proxy(name):
     return jsonify({"ok": True})
 
 
+@app.post("/api/sites/<name>/max-downloads")
+def api_set_site_max_downloads(name):
+    """{"max": n}, or null for the site's own default."""
+    try:
+        manager.set_site_max_downloads(name, (request.get_json(silent=True) or {}).get("max"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
+
+
+@app.route("/api/downloads/settings", methods=["GET", "POST"])
+def api_download_settings():
+    """{"max": n}: files downloaded at once, counting every site."""
+    if request.method == "POST":
+        try:
+            manager.set_max_downloads((request.get_json(silent=True) or {}).get("max"))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    return jsonify({"max": manager.max_downloads})
+
+
 @app.post("/api/sites/<name>/aria2")
 def api_set_site_aria2(name):
     data = request.get_json(silent=True) or {}

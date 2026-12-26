@@ -55,6 +55,8 @@ class GofileProvider(SiteProvider):
     # spirit as Pixeldrain/Mega — proxy rotation is on by default here too.
     use_proxy_by_default = True
 
+    max_downloads_by_default = 3
+
     def __init__(self):
         self._token = None
         self._token_lock = threading.Lock()

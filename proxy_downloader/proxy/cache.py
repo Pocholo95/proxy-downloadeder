@@ -1,6 +1,7 @@
 """Disk-backed cache of known-working / known-bad proxies. Site-agnostic."""
 import json
 import os
+import threading
 import time
 
 from ..config import CACHE_FILE, CACHE_MAX_AGE, MIN_CACHE_SIZE
@@ -10,6 +11,7 @@ from ..ui import console
 class ProxyCache:
     def __init__(self, cache_file=CACHE_FILE):
         self.cache_file = cache_file
+        self._lock      = threading.RLock()  # several downloads share it
         self.working    = []
         self.failed     = set()
         self.slow       = set()
@@ -37,27 +39,33 @@ class ProxyCache:
 
     def save(self):
         try:
-            with open(self.cache_file, "w") as f:
-                json.dump({"proxies": self.working, "failed": list(self.failed),
-                           "slow": list(self.slow), "timestamp": time.time()}, f, indent=2)
+            with self._lock:
+                tmp = f"{self.cache_file}.{id(self)}.tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"proxies": self.working, "failed": list(self.failed),
+                               "slow": list(self.slow), "timestamp": time.time()}, f, indent=2)
+                os.replace(tmp, self.cache_file)
         except: pass
 
     def add(self, proxy):
-        if proxy not in self.working:
-            self.working.append(proxy)
-        self.failed.discard(proxy)
-        self.slow.discard(proxy)
-        self.save()
+        with self._lock:
+            if proxy not in self.working:
+                self.working.append(proxy)
+            self.failed.discard(proxy)
+            self.slow.discard(proxy)
+            self.save()
 
     def mark_failed(self, proxy):
-        if proxy in self.working: self.working.remove(proxy)
-        self.failed.add(proxy)
-        self.save()
+        with self._lock:
+            if proxy in self.working: self.working.remove(proxy)
+            self.failed.add(proxy)
+            self.save()
 
     def mark_slow(self, proxy):
-        if proxy in self.working: self.working.remove(proxy)
-        self.slow.add(proxy)
-        self.save()
+        with self._lock:
+            if proxy in self.working: self.working.remove(proxy)
+            self.slow.add(proxy)
+            self.save()
 
     def is_blacklisted(self, proxy):
         return proxy in self.failed or proxy in self.slow
@@ -72,6 +80,7 @@ class ProxyCache:
         return self.timestamp > 0 and (time.time() - self.timestamp) <= CACHE_MAX_AGE
 
     def clear_blacklists(self):
-        self.failed.clear()
-        self.slow.clear()
-        self.save()
+        with self._lock:
+            self.failed.clear()
+            self.slow.clear()
+            self.save()

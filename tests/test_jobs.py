@@ -92,3 +92,51 @@ def test_gofile_folders_use_their_name_and_never_mix(make_manager, monkeypatch, 
     assert folder() == str(base / "Vacaciones (2)")
     remote["name"] = "AbC123"
     assert folder() == str(base)
+
+
+def test_downloads_at_once_respect_the_total_and_each_site(make_manager, monkeypatch, gate):
+    running, peak = [], []
+
+    def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
+        running.append(provider.name)
+        peak.append(sorted(running))
+        gate.wait(5)
+        running.remove(provider.name)
+        return True, None
+    monkeypatch.setattr(jobs, "download_direct", fake)
+    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    gofile = jobs.registry.get("gofile")
+    monkeypatch.setattr(gofile, "resolve_folder", lambda _: [(f"g{i}", f"{i}.jpg") for i in range(5)])
+    m = make_manager()
+    m.set_max_downloads(4)
+    m.set_site_max_downloads("gofile", 2)
+    made = [m.create_job("auto", "https://gofile.io/d/AbC123", proxy_mode="no-proxy"),
+            m.create_job("file", FILE), m.create_job("file", FILE + "2")]
+    wait_for(lambda: len(running) == 3)          # bunkr's default is one
+    assert sorted(running) == ["bunkr", "gofile", "gofile"]
+    m.set_site_max_downloads("bunkr", 5)         # applies right away
+    wait_for(lambda: len(running) == 4)
+    gate.set()
+    wait_for(lambda: all(finished(j)() for j in made))
+    assert {j.status for j in made} == {"done"} and max(map(len, peak)) == 4
+
+
+def test_same_name_from_two_links_is_not_overwritten(make_manager, monkeypatch, gate):
+    names = []
+
+    def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
+        try:
+            progress_cb("downloading", filename=hint or "video.mp4")
+        except jobs.Cancelled:
+            return False, "cancelled"
+        names.append(hint or "video.mp4")
+        gate.wait(5)
+        return True, None
+    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    m = make_manager()
+    m.set_site_max_downloads("bunkr", 2)
+    made = [m.create_job("file", FILE), m.create_job("file", FILE + "2")]
+    wait_for(lambda: len(names) == 2)
+    gate.set()
+    wait_for(lambda: all(finished(j)() for j in made))
+    assert sorted(names) == ["video (2).mp4", "video.mp4"]

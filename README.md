@@ -271,9 +271,13 @@ llegó desde tu última visita sale como "Nuevo" y se cuenta en el menú.
 
 Interfaz web sobre el mismo motor de descarga: pegás una URL (o una carpeta,
 o un batch de varias líneas), elegís carpeta de salida y modo de proxy, y
-seguís el progreso de cada archivo desde el navegador. Corre siempre un
-trabajo a la vez, en el mismo orden en que se encolan — igual que ir
-corriendo la CLI repetidas veces.
+seguís el progreso de cada archivo desde el navegador. Baja varios
+archivos a la vez, por orden de llegada: en **Ajustes** se elige cuántos en
+total (3 de fábrica) y cuántos por sitio (Gofile 3, el resto 1). Un sitio con
+su cupo lleno no frena a los demás. Lo de cada sitio se guarda en
+`config/<sitio>.json` (`max_downloads`) y el total en
+`state/download_settings.json`. Los videos (yt-dlp) y los torrents tienen su
+propia cola.
 
 El historial de trabajos (con su log) se persiste en `state/jobs.json`, así
 que sobrevive redeploys/restarts del contenedor — cualquier trabajo que haya

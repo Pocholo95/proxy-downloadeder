@@ -5,6 +5,9 @@ import { limitFields, readLimits, watchLimits } from "./torrents.js";
 const root = document.getElementById("view-ajustes");
 root.innerHTML = String(html`
   <div class="page-intro"><h1>Sitios</h1><p class="muted">Cada sitio ya usa lo que mejor le funciona. Cámbialo solo si algo te falla.</p></div>
+  <form class="panel max-form"><label class="field"><span>Archivos a la vez, entre todos los sitios</span>
+      <input type="number" name="max" min="1" max="20" required></label>
+    <p class="muted">Además, cada sitio tiene su propio máximo. Los videos y los torrents van aparte.</p></form>
   <div id="site-list"></div>
   <div class="page-intro"><h1>Torrents</h1><p class="muted">Con esto empiezan los torrents nuevos. En cada uno puedes cambiarlo.</p></div>
   <form class="panel" id="torrent-limits"></form>
@@ -25,6 +28,7 @@ root.innerHTML = String(html`
 const siteEl = document.getElementById("site-list");
 const sourceEl = document.getElementById("source-list");
 const form = root.querySelector(".source-form");
+const maxInput = root.querySelector(".max-form [name=max]");
 const limitsForm = document.getElementById("torrent-limits");
 
 function choice(site, kind, value, fallback, on, off) {
@@ -39,9 +43,17 @@ async function loadSites() {
     patch(siteEl, html`<ul class="tasks">${sites.map((s) => html`<li class="task setting" data-key="${s.name}">
       <div class="task-main"><div class="task-name">${s.name}</div><div class="facts"><span>${s.domains.join(", ")}</span></div></div>
       <label class="field"><span>Conexión</span>${choice(s.name, "proxy", s.override, s.default_use_proxy, "Con proxy", "Directa")}</label>
-      <label class="field"><span>Descarga directa</span>${choice(s.name, "aria2", s.aria2_override, s.default_use_aria2, "Varias conexiones (aria2)", "Una conexión")}</label></li>`)}</ul>`);
+      <label class="field"><span>Descarga directa</span>${choice(s.name, "aria2", s.aria2_override, s.default_use_aria2, "Varias conexiones (aria2)", "Una conexión")}</label>
+      <label class="field"><span>A la vez</span><input type="number" min="1" max="20" data-site="${s.name}" data-kind="max-downloads" data-ctl="${s.max_downloads ?? ""}"
+        value="${s.max_downloads ?? ""}" placeholder="Auto (${s.default_max_downloads})" aria-label="Archivos a la vez de ${s.name}"></label></li>`)}</ul>`);
   });
 }
+async function loadMax() { await attempt(async () => { maxInput.value = (await api("/api/downloads/settings")).max; }); }
+maxInput.form.addEventListener("submit", (e) => { e.preventDefault(); maxInput.blur(); });
+maxInput.addEventListener("change", async () => {
+  if (await attempt(() => post("/api/downloads/settings", { max: maxInput.value }))) toast("Guardado");
+  loadMax();
+});
 async function loadLimits() {
   await attempt(async () => {
     limitsForm.innerHTML = String(html`${limitFields(await api("/api/torrents/settings"))}
@@ -65,7 +77,8 @@ async function loadSources() {
 }
 siteEl.addEventListener("change", async (e) => {
   const { site, kind } = e.target.dataset;
-  if (await attempt(() => post(`/api/sites/${site}/${kind}`, { action: e.target.value }))) toast("Guardado");
+  const body = kind === "max-downloads" ? { max: e.target.value || null } : { action: e.target.value };
+  if (await attempt(() => post(`/api/sites/${site}/${kind}`, body))) toast("Guardado");
   e.target.blur();
   loadSites();
 });
@@ -88,4 +101,4 @@ form.addEventListener("submit", async (e) => {
   if (await attempt(() => post("/api/proxy-sources", body))) { form.reset(); showFields(); toast("Fuente agregada"); loadSources(); }
 });
 
-export default { title: "Ajustes", show() { loadSites(); loadLimits(); loadSources(); } };
+export default { title: "Ajustes", show() { loadMax(); loadSites(); loadLimits(); loadSources(); } };

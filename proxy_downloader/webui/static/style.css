@@ -252,8 +252,10 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .find .file-name { min-height: 36px; }
 .find-status { margin-left: auto; font-size: .87rem; text-align: right; }
 .watch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
-.setting { display: grid; grid-template-columns: minmax(0, 1fr) 210px 250px; gap: 16px; align-items: center; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) 190px 230px 100px; gap: 16px; align-items: center; }
 .setting .field { gap: 3px; }
+.max-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 20px; margin-bottom: 14px; }
+.max-form p { flex: 1 1 260px; }
 .source-form { margin-top: 16px; }
 
 /* Dialogs and toasts */

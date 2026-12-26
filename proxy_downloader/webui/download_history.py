@@ -5,12 +5,15 @@ re-download something already on disk, and so a link whose file was later
 moved/deleted doesn't just silently sit un-flagged.
 
 Stored as one JSON file, same lightweight read-whole/write-whole pattern as
-site_prefs.py -- this app only ever has one job worker thread touching it at
-a time (see jobs.py's module docstring), so no locking is needed.
+site_prefs.py. Several downloads can finish at once, so every change goes
+under one lock.
 """
 import json
+import threading
 import time
 from pathlib import Path
+
+_lock = threading.Lock()
 
 
 def _path(state_dir):
@@ -49,10 +52,17 @@ def lookup(state_dir, site, file_id):
     return entry.get("path") if entry else None
 
 
+def owner_of(state_dir, path):
+    """The (site, file_id) that was last saved to `path`, or None."""
+    owned = [k for k, v in _load(state_dir).items() if v.get("path") == str(path)]
+    return tuple(owned[-1].split(":", 1)) if owned else None
+
+
 def record(state_dir, site, file_id, path):
-    data = _load(state_dir)
-    data[_key(site, file_id)] = {"path": str(path), "recorded_at": time.time()}
-    _save(state_dir, data)
+    with _lock:
+        data = _load(state_dir)
+        data[_key(site, file_id)] = {"path": str(path), "recorded_at": time.time()}
+        _save(state_dir, data)
 
 
 def snapshot(state_dir):
@@ -96,13 +106,15 @@ def get_entry(state_dir, key):
 
 
 def delete(state_dir, key):
-    data = _load(state_dir)
-    if key not in data:
-        return False
-    del data[key]
-    _save(state_dir, data)
-    return True
+    with _lock:
+        data = _load(state_dir)
+        if key not in data:
+            return False
+        del data[key]
+        _save(state_dir, data)
+        return True
 
 
 def clear_all(state_dir):
-    _save(state_dir, {})
+    with _lock:
+        _save(state_dir, {})

@@ -107,6 +107,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
                 fname    = sanitize_filename(provider.suggest_filename(file_id) or filename_from_header(cd) or f"{file_id}.bin")
                 filepath = Path(output_dir) / fname
                 tmp      = Path(str(filepath) + ".part")
+                report("resolving", filename=fname)  # the caller may stop it over the name
                 resume_from = tmp.stat().st_size if tmp.exists() else 0
                 if resume_from:
                     console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
@@ -157,7 +158,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
                 DownloadColumn(),
                 TransferSpeedColumn(),
                 TimeRemainingColumn(),
-                console=console,
+                console=console.current,
             ) as bar:
                 task = bar.add_task(fname[:40], total=total_size, completed=resume_from)
                 try:
@@ -350,6 +351,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
                 fname    = sanitize_filename(provider.suggest_filename(file_id) or filename_from_header(cd) or f"{file_id}.bin")
                 filepath = Path(output_dir) / fname
                 tmp      = Path(str(filepath) + ".part")
+                report("resolving", filename=fname)  # the caller may stop it over the name
                 resume_from = tmp.stat().st_size if tmp.exists() else 0
                 if resume_from:
                     console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
@@ -409,7 +411,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
                     DownloadColumn(),
                     TransferSpeedColumn(),
                     TimeRemainingColumn(),
-                    console=console,
+                    console=console.current,
                 ) as bar:
                     task = bar.add_task(fname[:40], total=total_size, completed=resume_from)
                     try:
@@ -570,6 +572,7 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
         fname = sanitize_filename(hint_name or provider.suggest_filename(file_id) or filename_from_header(cd) or f"{file_id}.bin")
         fpath = Path(output_dir) / fname
         tmp   = Path(str(fpath) + ".part")
+        report("resolving", filename=fname)  # the caller may stop it over the name
 
         if fpath.exists() and total_size > 0 and fpath.stat().st_size == total_size:
             console.print(f"  [green]✓ Already exists: {fname}[/green]")
@@ -595,7 +598,7 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
         # does (aria2 can't hop proxies mid-download the way that path can).
         with Progress("[cyan]{task.description}[/cyan]", BarColumn(),
                       DownloadColumn(), TransferSpeedColumn(), TimeRemainingColumn(),
-                      console=console) as bar:
+                      console=console.current) as bar:
             task = bar.add_task(fname[:40], total=total_size or None, completed=resume_from)
             known_total = [total_size]
 

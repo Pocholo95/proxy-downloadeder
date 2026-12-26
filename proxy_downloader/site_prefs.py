@@ -5,8 +5,8 @@ needed, so `config/` is discoverable and directly editable — open
 config/mediafire.json and flip "use_proxy" to true/false. Editing by hand and
 using --enable-proxy/--disable-proxy/--reset-proxy end up in the same place.
 
-`use_proxy` and `use_aria2` are the two real settings today; the file is a
-plain dict so more keys can be added later (per-site timeout, retry
+`use_proxy`, `use_aria2` and `max_downloads` (files at once, web UI only)
+are the real settings today; the file is a plain dict so more keys can be added later (per-site timeout, retry
 tuning, etc.) without a format change. "_site_default_use_proxy"/
 "_site_default_use_aria2" are informational only — refreshed on every run
 to show what "null" currently resolves to, never read back as a setting.
@@ -16,7 +16,7 @@ from pathlib import Path
 
 CONFIG_DIR = Path("config")
 
-_DEFAULTS = {"use_proxy": None, "use_aria2": None}
+_DEFAULTS = {"use_proxy": None, "use_aria2": None, "max_downloads": None}
 
 
 def _path(name):
@@ -90,6 +90,19 @@ def set_aria2_override(name, enabled):
 def clear_aria2_override(name):
     data = _load(name)
     data["use_aria2"] = None
+    _save(name, data)
+
+
+def get_max_downloads(name):
+    """How many files of this site to download at once, or None for the
+    site's own default."""
+    value = _load(name).get("max_downloads")
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def set_max_downloads(name, value):
+    data = _load(name)
+    data["max_downloads"] = value
     _save(name, data)
 
 
