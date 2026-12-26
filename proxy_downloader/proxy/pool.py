@@ -91,11 +91,12 @@ class ProxyPool:
             self.available = working
         return len(working)
 
-    def _reload(self):
+    def _reload(self, cancel_event=None):
         wait = PROXY_REFRESH_WAIT - (time.time() - self.last_reload_time)
         if wait > 0:
             console.print(f"[yellow]⏳ Waiting {wait:.0f}s before reloading...[/yellow]")
-            time.sleep(wait)
+            if (cancel_event or threading.Event()).wait(wait):
+                return False
         try:
             r = requests.get(self.proxies_url, timeout=15)
             r.raise_for_status()
@@ -122,7 +123,7 @@ class ProxyPool:
             console.print(f"[red]✗ Error reloading proxies: {e}[/red]")
             return False
 
-    def get_next(self):
+    def get_next(self, cancel_event=None):
         with self.lock:
             if self.available:
                 return self.available.pop(0)
@@ -131,7 +132,7 @@ class ProxyPool:
                 if self.available:  # another download reloaded it meanwhile
                     return self.available.pop(0)
             console.print("[yellow]⚠  No proxies available, reloading...[/yellow]")
-            if self._reload():
+            if self._reload(cancel_event):
                 with self.lock:
                     if self.available:
                         return self.available.pop(0)

@@ -19,7 +19,7 @@ class GatewayProxyPool:
     def __init__(self, proxy_url):
         self._proxy_url = proxy_url
 
-    def get_next(self):
+    def get_next(self, cancel_event=None):
         return self._proxy_url
 
     def mark_working(self, proxy):

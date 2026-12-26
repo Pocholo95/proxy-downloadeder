@@ -8,12 +8,13 @@ import {
 import { editLimits, goalText, reviewTorrents, torrentDetails } from "./torrents.js";
 
 const GROUP_OF = {
+  undecided: "review",
   queued: "queued", held: "held", done: "done", seeding: "seeding",
   error: "review", done_with_errors: "review", cancelled: "review",
 }; // anything else is in progress
 const STATUS_TEXT = {
   queued: "En cola", resolving: "Buscando archivos", held: "En espera", fetching_proxies: "Buscando proxies",
-  running: "Descargando", waiting: "Esperando turno", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", stalled: "Esperando a alguien que lo comparta", seeding: "Compartiendo", cancelling: "Cancelando",
+  running: "Descargando", waiting: "Esperando turno", undecided: "Falta tu respuesta", connecting: "Conectando", optimizing: "Optimizando video", downloading: "Descargando", uploading: "Subiendo", metadata: "Buscando información", verifying: "Verificando lo descargado", stalled: "Esperando a alguien que lo comparta", seeding: "Compartiendo", cancelling: "Cancelando",
   done: "Listo", done_with_errors: "Terminó con fallos", error: "Falló", failed: "Falló",
   cancelled: "Cancelado", skipped: "Ya lo tenías", needs_confirm: "Falta el archivo",
 };
@@ -28,10 +29,22 @@ const isFailed = (it) => it.status === "failed" || it.status === "cancelled";
 
 // ── Normalizing ──────────────────────────────────────────────────────
 
+const missingText = (n) => (!n ? null : n === 1
+  ? "1 archivo de antes ya no está en su carpeta. Abre la lista para bajarlo de nuevo u omitirlo."
+  : `${n} archivos de antes ya no están en su carpeta. Abre la lista para bajarlos de nuevo u omitirlos.`);
+
 function fromSite(job) {
   const items = job.items || [];
   const one = items.length === 1 ? items[0] : null;
   const running = items.filter((it) => it.status === "running");
+  // What it's really doing: "Descargando" with nothing moving looks stuck.
+  const stateOf = (it) => (it.status === "running" && ["resolving", "retry", null].includes(it.phase) ? "connecting"
+    : it.status === "done" && it.phase === "optimizing" ? "optimizing" : it.status);
+  const states = items.map(stateOf);
+  const doing = ["running", "connecting", "optimizing"].find((s) => states.includes(s)) || "waiting";
+  const missing = items.length > 1 ? items.filter((it) => it.status === "needs_confirm").length : 0;
+  const undecided = missing && job.status === "done_with_errors" && !items.some(isFailed) && !job.error;
+  const tries = (it) => (stateOf(it) === "connecting" && it.attempt > 1 ? `Intento ${it.attempt}` : null);
   const lines = job.input.split("\n").map((l) => l.trim()).filter(Boolean);
   const label = lines.find((l) => /^folder\s*:/i.test(l));
   const links = lines.filter((l) => !l.startsWith("#") && !/^folder\s*:/i.test(l));
@@ -43,7 +56,8 @@ function fromSite(job) {
     name: one ? one.filename || one.hint_name || one.file_id : links.length > 1 ? batchName : links[0] || oneLine(job.input),
     sites: [...new Set(items.map((it) => it.site))],
     total: sum(items, "total"), done: sum(items, "bytes_done"), speed: sum(running, "speed_kb"),
-    status: job.status === "running" && !running.length ? "waiting" : job.status, msg: job.error || one?.message, created: job.created_at,
+    status: undecided ? "undecided" : job.status === "running" ? doing : job.status,
+    msg: job.error || missingText(missing) || (one && (tries(one) || one.message)), created: job.created_at,
     count: items.length, doneCount: items.filter((it) => it.status === "done" || it.status === "skipped").length,
     canRetry: ended && job.status !== "done" && (items.some(isFailed) || !items.length || job.unresolved?.length > 0),
     canStart: job.status === "held", hasLog: true,
@@ -51,7 +65,7 @@ function fromSite(job) {
     link: links.length === 1 ? links[0] : null, folder: relPath(target),
     children: items.length > 1 ? items.map((it, i) => ({
       key: String(i), name: it.filename || it.hint_name || it.file_id, total: it.total, done: it.bytes_done,
-      speed: it.status === "running" ? it.speed_kb : 0, status: it.status, msg: it.message,
+      speed: it.status === "running" ? it.speed_kb : 0, status: stateOf(it), msg: tries(it) || it.message,
       item: i, canRetry: isFailed(it) && !["cancelling", "held"].includes(job.status), confirm: it.status === "needs_confirm",
     })) : null,
   };
@@ -203,11 +217,12 @@ async function poll() {
 
 // ── Drawing ──────────────────────────────────────────────────────────
 
-const tone = (s) => ({ done: "ok", skipped: "ok", failed: "bad", error: "bad", done_with_errors: "bad", needs_confirm: "warn", held: "warn" }[s] || "");
+const tone = (s) => ({ done: "ok", optimizing: "ok", skipped: "ok", failed: "bad", error: "bad", done_with_errors: "bad", needs_confirm: "warn", held: "warn" }[s] || "");
 // A folder only learns each file's size when its turn comes. Until all are
 // known, progress counts files instead of bytes (and there is no ETA).
-const sizesPending = (t) => !!t.children?.some((c) => !c.total && ["queued", "running", "downloading"].includes(c.status));
-const byFiles = (t) => t.children.reduce((n, c) => n + (["queued", "running", "downloading"].includes(c.status) ? (c.total ? c.done / c.total : 0) : 1), 0) / t.children.length;
+const UNFINISHED = ["queued", "connecting", "running", "downloading"];
+const sizesPending = (t) => !!t.children?.some((c) => !c.total && UNFINISHED.includes(c.status));
+const byFiles = (t) => t.children.reduce((n, c) => n + (UNFINISHED.includes(c.status) ? (c.total ? c.done / c.total : 0) : 1), 0) / t.children.length;
 const pct = (t) => (t.status === "done" || t.status === "skipped" ? 100 : sizesPending(t) ? Math.floor(byFiles(t) * 100) : t.total ? Math.min(100, Math.floor((t.done / t.total) * 100)) : 0);
 
 function bar(t, live) {
@@ -221,7 +236,7 @@ const confirmBtns = (i) => html`
   <button type="button" class="btn small quiet" data-act="skip" data-item="${i}">Omitir</button>`;
 
 function childRow(c) {
-  const live = ["running", "downloading", "uploading"].includes(c.status);
+  const live = ["connecting", "running", "downloading", "uploading"].includes(c.status);
   const size = live ? `${pct(c)} % de ${bytes(c.total)}${c.speed ? `, ${speed(c.speed)}` : ""}` : c.total ? bytes(c.total) : "";
   return html`<li class="child" data-key="c${c.key}">
     <span class="dot ${tone(c.status)} ${live ? "live" : ""}"></span>
@@ -262,7 +277,7 @@ function card(t, open) {
       <div class="task-main">
         <div class="task-name" title="${t.name}">${t.name}</div>
         <div class="facts">${facts.map((f) => html`<span>${f}</span>`)}</div>
-        ${t.msg && group !== "done" ? html`<div class="msg ${group === "review" && t.status !== "cancelled" ? "bad-text" : ""}">${t.msg}</div>` : ""}
+        ${t.msg && group !== "done" ? html`<div class="msg ${group === "review" && !["cancelled", "undecided"].includes(t.status) ? "bad-text" : ""}">${t.msg}</div>` : ""}
       </div>
       ${live ? html`<b class="pct">${t.total ? `${pct(t)} %` : ""}</b>` : ""}
       <div class="acts">

@@ -241,6 +241,7 @@ class JobManager:
         self._wake = threading.Event()
         self._unsaved = False
         self._pool_lock = threading.Lock()
+        self._optimize_lock = threading.Lock()
 
         self._ensure_config_files()
         self._load_persisted_jobs()
@@ -534,7 +535,8 @@ class JobManager:
             provider = it.get("provider") or registry.get(it["site"])
             if not provider:
                 continue
-            preset.append(self._mk_item(provider, it["file_id"], it.get("hint_name"), it["dest_dir"]))
+            # Skipped or still to confirm: that stays as the user left it.
+            preset.append(self._again(it, provider) if it["status"] == "queued" else it)
         if not preset:
             raise ValueError("No se pudo reconstruir ningún archivo de este trabajo")
 
@@ -604,7 +606,7 @@ class JobManager:
                 provider = registry.get(it["site"])
                 if not provider:
                     raise ValueError("Sitio no reconocido")
-                src.items[item_index] = self._mk_item(provider, it["file_id"], it.get("hint_name"), it["dest_dir"])
+                src.items[item_index] = self._again(it, provider)
                 self._persist_soon()
                 return src
             if src.status not in TERMINAL_STATUSES or src.status == "done":
@@ -618,7 +620,7 @@ class JobManager:
                 if it["status"] in ("failed", "cancelled") and (item_index is None or i == item_index):
                     provider = registry.get(it["site"])
                     if provider:
-                        new_items.append(self._mk_item(provider, it["file_id"], it.get("hint_name"), it["dest_dir"]))
+                        new_items.append(self._again(it, provider))
                         any_retried = True
                         continue
                 new_items.append(it)
@@ -681,18 +683,17 @@ class JobManager:
                 return job
 
             # redownload
-            if job.status not in TERMINAL_STATUSES:
-                raise ValueError("Espera a que termine el trabajo antes de reintentar este ítem")
+            if job.status == "cancelling":
+                raise ValueError("Se está cancelando. Inténtalo cuando termine")
             provider = registry.get(item["site"])
             if not provider:
                 raise ValueError("Sitio no reconocido")
-            fresh = self._mk_item(provider, item["file_id"], item.get("hint_name"), item["dest_dir"])
-            # _apply_history() inside _mk_item() would just flag this exact
-            # same stale record as needs_confirm all over again -- the user
-            # already made that call, force it to actually run this time.
-            fresh["status"] = "queued"
-            fresh["message"] = None
-            job.items[item_index] = fresh
+            job.items[item_index] = self._again(item, provider)
+            if job.status not in TERMINAL_STATUSES:
+                # Still going (or held): it just joins the files that are
+                # waiting, and the dispatcher gives it a slot when there is one.
+                self._persist_soon()
+                return job
             job.status = "queued"
             job.error = None
             job.finished_at = None
@@ -824,12 +825,15 @@ class JobManager:
                     # Direct files first (stable sort), so they don't wait for
                     # the proxies another file of the same job needs.
                     for item in sorted(pending, key=lambda it: _job_uses_proxy(it["provider"], job.proxy_args())):
-                        if len(self._active) >= self.max_downloads:
+                        # Downloaded ones may still be optimizing their video;
+                        # that doesn't take a slot.
+                        busy = [it for _, it in self._active if it["status"] == "running"]
+                        if len(busy) >= self.max_downloads:
                             break
                         site = item["site"]
                         if site not in limits:
                             limits[site] = self._site_limit(item["provider"])
-                        if sum(it["site"] == site for _, it in self._active) >= limits[site]:
+                        if sum(it["site"] == site for it in busy) >= limits[site]:
                             continue
                         if any((it["site"], it["file_id"]) == (site, item["file_id"]) for _, it in self._active):
                             continue  # same file from another job: wait and it'll be on disk
@@ -992,9 +996,9 @@ class JobManager:
         if ok and code != "cancelled":
             if item.get("path"):
                 download_history.record(self.state_dir, item["site"], item["file_id"], item["path"])
-            self._maybe_optimize(item)
+            self._maybe_optimize(job, item)
 
-    def _maybe_optimize(self, item):
+    def _maybe_optimize(self, job, item):
         """Best-effort faststart remux right after a successful download —
         never fails the download itself; a video that couldn't be
         optimized (no ffmpeg, weird container, whatever) is still a
@@ -1002,17 +1006,26 @@ class JobManager:
         path = item.get("path")
         if not path or not video_optimize.is_optimizable(Path(path).name):
             return
+        with job.lock:
+            item["phase"] = "optimizing"
+        self._wake.set()  # its slot is free already
         try:
-            video_optimize.optimize_video(path)
+            with self._optimize_lock:  # one at a time: it rewrites the whole file
+                video_optimize.optimize_video(path)
         except video_optimize.OptimizeError as e:
             console.print(f"[yellow]⚠  No se pudo optimizar para streaming ({Path(path).name}): {e}[/yellow]")
         except Exception as e:
             console.print(f"[yellow]⚠  Error inesperado optimizando {Path(path).name}: {e}[/yellow]")
+        finally:
+            with job.lock:
+                item["phase"] = "done"
 
     def _make_progress_cb(self, job, item):
         def cb(status, **info):
             with job.lock:
                 item["phase"] = status
+                if info.get("attempt"):
+                    item["attempt"] = info["attempt"]
                 if info.get("filename"):
                     item["filename"] = info["filename"]
                 if "bytes_done" in info:
@@ -1050,6 +1063,15 @@ class JobManager:
         }
         self._apply_history(item)
         return item
+
+    def _again(self, item, provider):
+        """A fresh copy of an item the user asked to download (again). Their
+        choice stands: a stale history record doesn't ask them once more."""
+        fresh = self._mk_item(provider, item["file_id"], item.get("hint_name"), item["dest_dir"])
+        if fresh["status"] == "needs_confirm":
+            fresh["status"] = "queued"
+            fresh["message"] = None
+        return fresh
 
     def _apply_history(self, item):
         """Checks this item's (site, file_id) against download_history --

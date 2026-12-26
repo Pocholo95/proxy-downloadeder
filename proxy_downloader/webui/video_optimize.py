@@ -103,7 +103,7 @@ def optimize_video(path, timeout=1800):
     try:
         result = subprocess.run(
             ["ffmpeg", "-y", "-i", str(path), "-c", "copy", "-movflags", "+faststart", str(tmp_path)],
-            capture_output=True, text=True, timeout=timeout,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
         )
         if result.returncode != 0 or tmp_path.stat().st_size == 0:
             detail = (result.stderr or "").strip().splitlines()

@@ -140,3 +140,27 @@ def test_same_name_from_two_links_is_not_overwritten(make_manager, monkeypatch, 
     gate.set()
     wait_for(lambda: all(finished(j)() for j in made))
     assert sorted(names) == ["video (2).mp4", "video.mp4"]
+
+
+def test_missing_file_can_be_queued_while_the_job_runs(make_manager, monkeypatch, bunkr, gate):
+    outcome = {"f1": (False, 500), "f2": (True, None)}
+
+    def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
+        gate.wait(5)
+        return outcome[file_id]
+    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [("f1", "uno.jpg"), ("f2", "dos.jpg")])
+    m = make_manager()
+    jobs.download_history.record(m.state_dir, "bunkr", "f1", m.base_output_dir / "perdido.jpg")
+    job = m.create_job("auto", ALBUM)
+    wait_for(lambda: job.status == "running")
+    assert job.items[0]["status"] == "needs_confirm"
+    m.resolve_item(job.id, 0, "redownload")
+    assert job.items[0]["status"] == "queued"
+    gate.set()
+    wait_for(finished(job))
+    assert [it["status"] for it in job.items] == ["failed", "done"]
+    outcome["f1"] = (True, None)
+    m.retry_job(job.id)                          # doesn't ask all over again
+    wait_for(finished(job))
+    assert job.status == "done"

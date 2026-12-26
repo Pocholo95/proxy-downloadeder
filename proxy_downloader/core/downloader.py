@@ -68,8 +68,10 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
         attempt += 1
         if tmp:
             resume_from = tmp.stat().st_size if tmp.exists() else 0
-        proxy = proxy_pool.get_next()
+        proxy = proxy_pool.get_next(cancel_event)
         if not proxy:
+            if cancel_event is not None and cancel_event.is_set():
+                continue
             console.print(f"  [yellow]⚠  No proxies available (attempt {attempt}), retrying in 10s...[/yellow]")
             time.sleep(10)
             continue
