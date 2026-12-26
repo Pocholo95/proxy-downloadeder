@@ -33,3 +33,16 @@ def test_thumbnail_is_made_once_per_version(root, tmp_path, monkeypatch):
     assert files.thumbnail(root, rel, tmp_path / "thumbs") == first and len(runs) == 1
     (root / rel).write_text("otra versión")
     assert files.thumbnail(root, rel, tmp_path / "thumbs") != first
+
+
+def test_typed_folders_always_land_inside_downloads(root, tmp_path):
+    for typed in ("series/uno", "/series/uno", str(root / "series" / "uno")):
+        assert files.download_dir(root, typed) == str(root / "series" / "uno")
+    assert files.download_dir(root, "") == str(root)
+    with pytest.raises(ValueError):
+        files.download_dir(root, "../fuera")
+    saved = tmp_path / "jobs.json"
+    saved.write_text('[{"output_dir": "series", "items": [{"dest_dir": "series/uno"}]}]')
+    files.fix_saved_dirs(root, tmp_path)
+    assert files.json.loads(saved.read_text()) == [
+        {"output_dir": str(root / "series"), "items": [{"dest_dir": str(root / "series" / "uno")}]}]

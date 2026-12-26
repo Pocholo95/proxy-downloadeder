@@ -1,5 +1,5 @@
 // Descargas: paste box on top, task list below.
-import { api, attempt, html, icon, onAct, patch, plural, post, toast } from "./core.js";
+import { api, attempt, html, icon, onAct, patch, pickFolder, plural, post, toast } from "./core.js";
 import { refreshNow, store, taskList } from "./tasks.js";
 import { reviewTorrents } from "./torrents.js";
 
@@ -24,7 +24,9 @@ root.innerHTML = String(html`
         <option value="watch">Descargar y vigilar la carpeta</option></select></label>
       <label class="field" data-for="watch" hidden><span>Revisar cada (horas)</span><input type="number" name="hours" min="1" value="24"></label>
       <label class="field" data-for="watch" hidden><span>Nombre de la carpeta (opcional)</span><input type="text" name="name"></label>
-      <label class="field"><span>Guardar en</span><input type="text" name="output" placeholder="${document.body.dataset.outputDir}"></label>
+      <div class="field"><span id="output-label">Guardar en</span><div class="inline">
+        <input type="text" name="output" placeholder="Carpeta de descargas" aria-labelledby="output-label" spellcheck="false" autocomplete="off">
+        <button type="button" class="btn" data-act="pick-output">${icon("folder")}Elegir</button></div></div>
       <label class="field"><span>Proxy</span><select name="proxy">
         <option value="auto">Según el sitio</option><option value="proxy">Usar siempre</option><option value="no-proxy">No usar</option></select></label>
       <label class="field"><span>Velocidad mínima con proxy (KB/s)</span><input type="number" name="speed" min="0" placeholder="1500"></label>
@@ -84,6 +86,10 @@ form.mode.addEventListener("change", () => {
   $("go").textContent = { now: "Descargar", hold: "Agregar", watch: "Vigilar" }[form.mode.value];
 });
 onAct(form, {
+  async "pick-output"() {
+    const rel = await pickFolder("Guardar en", form.output.value.trim(), "Guardar aquí");
+    if (rel != null) form.output.value = rel;
+  },
   "pick-torrent": () => $("torrent-input").click(),
   options(btn) {
     $("options").hidden = !$("options").hidden;

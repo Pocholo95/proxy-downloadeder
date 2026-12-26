@@ -510,6 +510,8 @@ docker compose up -d --build
 Abrí `http://localhost:8080`. Por defecto:
 
 - `./downloads` (host) → `/downloads` (contenedor) — ahí caen los archivos.
+  Las carpetas que se escriben en la interfaz van siempre adentro: `series`,
+  `/series` y `/downloads/series` son la misma.
 - `./config` (host) → `/app/config` — preferencias de proxy por sitio,
   persistentes (lo mismo que `config/*.json` en la CLI).
 - `./state` (host) → `/app/state` — caché de proxies validados entre

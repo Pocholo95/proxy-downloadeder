@@ -37,6 +37,7 @@ UPLOAD_TMP_DIR = os.path.join(STATE_DIR, "upload_tmp")
 mimetypes.add_type("text/javascript", ".js")
 
 app = Flask(__name__)
+files_api.fix_saved_dirs(OUTPUT_DIR, STATE_DIR)
 manager = JobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 upload_manager = UploadManager(state_dir=STATE_DIR, tmp_dir=UPLOAD_TMP_DIR)
 ytdlp_manager = YtdlpManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
@@ -67,7 +68,7 @@ def _discard_staged(path):
 def _target_dir(data):
     """output_dir plus the optional `folder` subfolder (the "folder: name"
     label a link had above it in the paste box)."""
-    base = data.get("output_dir") or OUTPUT_DIR
+    base = files_api.download_dir(OUTPUT_DIR, data.get("output_dir"))
     folder = (data.get("folder") or "").strip()
     return str(Path(base) / sanitize_filename(folder)) if folder else base
 
@@ -171,7 +172,7 @@ def api_create_watcher():
         w = watcher_manager.add(
             data.get("url"),
             24 if data.get("interval_hours") is None else data.get("interval_hours"),
-            data.get("output_dir") or None,
+            files_api.download_dir(OUTPUT_DIR, data.get("output_dir")),
             data.get("name") or None,
         )
     except ValueError as e:
@@ -270,13 +271,12 @@ def api_create_job():
     data = request.get_json(silent=True) or {}
     kind = data.get("kind")
     value = data.get("value", "")
-    output_dir = data.get("output_dir") or None
     proxy_mode = data.get("proxy_mode", "auto")
     speed = data.get("speed")
     hold = bool(data.get("hold"))
     try:
         speed = int(speed) if speed not in (None, "") else None
-        job = manager.create_job(kind, value, output_dir=output_dir,
+        job = manager.create_job(kind, value, output_dir=files_api.download_dir(OUTPUT_DIR, data.get("output_dir")),
                                   proxy_mode=proxy_mode, speed=speed, hold=hold)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
@@ -292,13 +292,13 @@ def api_create_download():
     data = request.get_json(silent=True) or {}
     value = data.get("value", "")
     kind = data.get("kind")
-    output_dir = data.get("output_dir") or None
     proxy_mode = data.get("proxy_mode", "auto")
     speed = data.get("speed")
     hold = bool(data.get("hold"))
     try:
         speed = int(speed) if speed not in (None, "") else None
-        result = download_router.route_and_create(value, kind, output_dir, proxy_mode, speed, hold, manager)
+        result = download_router.route_and_create(value, kind, files_api.download_dir(OUTPUT_DIR, data.get("output_dir")),
+                                                   proxy_mode, speed, hold, manager)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     if not result["jobs"]:
@@ -924,7 +924,10 @@ def api_requeue_torrent_job(job_id, action):
     data = request.get_json(silent=True) or {}
     try:
         if action == "start":
-            job = torrent_manager.start_job(job_id, data.get("files"), data.get("output_dir"), data.get("limits"))
+            chosen = data.get("output_dir")
+            job = torrent_manager.start_job(job_id, data.get("files"),
+                                            files_api.download_dir(OUTPUT_DIR, chosen) if chosen else None,
+                                            data.get("limits"))
         else:
             job = torrent_manager.retry_job(job_id)
     except (ValueError, TorrentError) as e:

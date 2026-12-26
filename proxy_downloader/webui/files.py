@@ -6,6 +6,7 @@ filesystem operation — that's what stops `../../etc/passwd`-style requests
 from ever touching anything outside the mounted downloads volume.
 """
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -62,6 +63,41 @@ def safe_path(root, rel):
     if target != root and root not in target.parents:
         raise UnsafePath(f"Path escapes the download directory: {rel!r}")
     return target
+
+
+def download_dir(root, value):
+    """Where to save, from what the user typed: always inside `root`, whether
+    they wrote "series", "/series" or "/downloads/series"."""
+    root, value = Path(root), Path((value or "").strip())
+    rel = str(value.relative_to(root) if value.is_relative_to(root) else value).strip("/\\")
+    try:
+        safe_path(root, rel)
+    except UnsafePath:
+        raise ValueError("La carpeta tiene que estar dentro de la de descargas")
+    return os.path.normpath(root / rel)
+
+
+def fix_saved_dirs(root, state_dir):
+    """Folders typed without the root used to be saved as they were, so those
+    tasks and watched folders wrote outside of it. Points them inside."""
+    def fix(obj):
+        for key in ("output_dir", "dest_dir"):
+            value = obj.get(key)
+            if isinstance(value, str) and value and not os.path.isabs(value):
+                obj[key] = download_dir(root, value)
+        return obj
+
+    for name in ("jobs", "ytdlp", "torrents", "extension", "watchers"):
+        path = Path(state_dir) / f"{name}.json"
+        try:
+            old = json.loads(path.read_text())
+            new = json.loads(path.read_text(), object_hook=fix)
+            if new != old:
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(new))
+                os.replace(tmp, path)
+        except (OSError, ValueError):
+            continue  # missing or unreadable: its manager deals with it
 
 
 def _entry(p):
