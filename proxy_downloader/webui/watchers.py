@@ -29,7 +29,7 @@ from pathlib import Path
 
 from ..core import registry
 from ..ui import console
-from ..utils import folder_dir_name, sanitize_filename
+from ..utils import folder_dir, folder_dir_name, sanitize_filename
 from . import download_history
 
 DEFAULT_INTERVAL_HOURS = 24
@@ -350,6 +350,7 @@ class WatcherManager:
                 cur["last_status"] = "ok"
                 cur["last_error"] = None
                 cur["error_streak"] = 0
+                cur["dir_name"] = w.get("dir_name")
                 self._record_locked(cur, result, now, job_id)
                 cur["remote_count"] = result["total"]
                 cur["next_check"] = now + cur["interval_hours"] * 3600
@@ -383,6 +384,9 @@ class WatcherManager:
             return {"error": "No se pudieron leer archivos de la carpeta (vacía, borrada o el sitio falló)"}
 
         history = download_history.snapshot(self.state_dir)
+        if w["known"] is None and not w.get("dir_name") and provider.folder_info(w["folder_id"]):
+            # First listing: from here on it keeps the folder's real name.
+            w["dir_name"] = str(folder_dir(provider, w["folder_id"], Path(w["output_dir"])).relative_to(w["output_dir"]))
         sub_dir = _sub_dir(w)
         new = []
         for fid, fname in files:

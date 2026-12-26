@@ -97,9 +97,10 @@ individuales se van marcando `# [OK]` / `# [FAILED]` como siempre.
 > - Gofile no distingue archivo de carpeta por la URL — `gofile.io/d/XXXXX`
 >   sirve para ambos, se sabe cuál es recién al consultar la API. `-f` sobre
 >   un link que resulta ser carpeta falla con un mensaje claro pidiendo `-F`
->   (y viceversa no aplica: `-F` sobre un archivo suelto lo baja igual,
->   adentro de una subcarpeta con el nombre del id). No soporta contenido con
->   contraseña.
+>   (y viceversa no aplica: `-F` sobre un archivo suelto lo baja igual). La
+>   subcarpeta lleva el nombre de la carpeta en Gofile; si no tiene nombre,
+>   los archivos van directo a la carpeta de salida. No soporta contenido
+>   con contraseña.
 > - FileDitch no tiene carpetas — solo `-f`. Cada link pide resolver un
 >   desafío proof-of-work (hashcash: buscar un nonce cuyo SHA-256 tenga N
 >   bits en cero) antes de entregar el link real, firmado y con expiración

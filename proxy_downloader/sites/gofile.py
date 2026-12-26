@@ -58,6 +58,7 @@ class GofileProvider(SiteProvider):
     def __init__(self):
         self._token = None
         self._token_lock = threading.Lock()
+        self._folders = {}  # folder id -> folder_info()
 
     # ── account / anti-scraping token plumbing ──
     @staticmethod
@@ -133,9 +134,19 @@ class GofileProvider(SiteProvider):
         except Exception as e:
             console.print(f"[red]✗ Error resolving gofile folder {folder_id}: {e}[/red]")
             return []
-        return self._flatten(content, "")
+        sizes = {}
+        items = self._flatten(content, "", sizes)
+        name = content.get("name") or ""
+        # Folders created without a name are called like their own code.
+        if content["type"] != "folder" or name in (folder_id, content.get("id"), content.get("code"), "root"):
+            name = ""
+        self._folders[folder_id] = (name, sizes)
+        return items
 
-    def _flatten(self, content, prefix):
+    def folder_info(self, folder_id):
+        return self._folders.get(folder_id)
+
+    def _flatten(self, content, prefix, sizes):
         """Folder listings only expand one level deep — a child that's itself
         a folder needs its own /contents lookup to see what's inside. Nested
         folders get flattened into the single output subdirectory the engine
@@ -143,6 +154,7 @@ class GofileProvider(SiteProvider):
         filename (sanitize_filename() strips real "/" separators anyway)."""
         if content["type"] != "folder":
             name = f"{prefix} - {content['name']}" if prefix else content["name"]
+            sizes[name] = content.get("size")
             return [(content["id"], name)]
 
         items = []
@@ -154,8 +166,9 @@ class GofileProvider(SiteProvider):
                 except Exception as e:
                     console.print(f"[red]✗ Error resolving gofile subfolder {child['id']}: {e}[/red]")
                     continue
-                items.extend(self._flatten(child_content, child_prefix))
+                items.extend(self._flatten(child_content, child_prefix, sizes))
             else:
+                sizes[child_prefix] = child.get("size")
                 items.append((child["id"], child_prefix))
         return items
 

@@ -947,10 +947,10 @@ class JobManager:
             job.unresolved.append(link)
             return []
         if not raw_items:
-            # _resolve_folder_jobs() only hands back a subfolder once the
+            # _resolve_folder_jobs() only hands back a folder once the
             # site listed files, so an empty result there means "all of them
             # are already on disk" rather than "couldn't read it".
-            if sub_dir != out_dir:
+            if sub_dir is not None:
                 job.already_complete = True
             else:
                 job.unresolved.append(link)

@@ -70,3 +70,25 @@ def test_clearing_only_done_keeps_failed_jobs(make_manager, monkeypatch, bunkr):
     assert good.status == "done"
     m.clear_finished(only_done=True)
     assert m.list_jobs() == [bad]
+
+
+def test_gofile_folders_use_their_name_and_never_mix(make_manager, monkeypatch, downloads):
+    remote = {"type": "folder", "id": "uuid", "code": "AbC123", "name": "Vacaciones",
+              "children": {"f1": {"type": "file", "id": "f1", "name": "uno.jpg", "size": 3}}}
+    gofile = jobs.registry.get("gofile")
+    monkeypatch.setattr(gofile, "_get_content", lambda *a, **k: remote)
+    monkeypatch.setattr(gofile, "check_size", lambda _: 3)
+    m = make_manager()
+
+    def folder():
+        job = m.create_job("auto", "https://gofile.io/d/AbC123", proxy_mode="no-proxy")
+        wait_for(finished(job))
+        assert job.status == "done"
+        return job.items[0]["dest_dir"] if job.items else None
+
+    base = m.base_output_dir
+    assert folder() == str(base / "Vacaciones")
+    (base / "Vacaciones" / "uno.jpg").write_text("otro archivo")
+    assert folder() == str(base / "Vacaciones (2)")
+    remote["name"] = "AbC123"
+    assert folder() == str(base)

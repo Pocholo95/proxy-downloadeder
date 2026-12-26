@@ -21,7 +21,7 @@ from .config import MIN_SPEED_KB, MAX_CHECK_THREADS, CACHE_FILE
 from .core import registry
 from .core.downloader import download_file, download_direct, download_direct_requests
 from .ui import console
-from .utils import folder_dir_name, sanitize_filename, comment_batch_line
+from .utils import folder_dir, sanitize_filename, comment_batch_line
 
 
 def _ensure_config_files():
@@ -103,14 +103,15 @@ def _job_uses_proxy(provider, args):
 
 def _resolve_folder_jobs(provider, folder_id, output_dir):
     """Resolve a folder into jobs, showing a table + doing a corrupt-file check
-    against each provider's reported size. Returns (jobs, output_subdir)."""
+    against each provider's reported size. Returns (jobs, output_subdir), with
+    None as the subdir if the folder couldn't be read."""
     console.print(f"[cyan]📁 Resolving folder {folder_id} ({provider.name})...[/cyan]")
     folder_files = provider.resolve_folder(folder_id)
     if not folder_files:
         console.print("[red]✗ No files found in folder[/red]")
-        return [], output_dir
+        return [], None
 
-    sub_dir = output_dir / folder_dir_name(folder_id)
+    sub_dir = folder_dir(provider, folder_id, output_dir)
     sub_dir.mkdir(parents=True, exist_ok=True)
     console.print(f"[green]✓ {len(folder_files)} files found → {sub_dir}[/green]\n")
 

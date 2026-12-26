@@ -27,6 +27,37 @@ def folder_dir_name(folder_id):
     return sanitize_filename(folder_id) if os.name == "nt" else folder_id
 
 
+def _is_same_file(path, size):
+    """Whether a file on disk can be the remote one of that size. Videos get
+    some margin: they're remuxed after downloading, which changes it a bit."""
+    margin = 0.02 * (size or 0) if path.suffix.lower() in (".mp4", ".m4v", ".mov") else 0
+    return bool(size) and abs(path.stat().st_size - size) <= margin
+
+
+def folder_dir(provider, folder_id, base):
+    """Where the files of a folder just listed go. Never one that holds
+    different files under the same names, since they'd be taken for corrupt
+    copies and overwritten."""
+    by_id = base / folder_dir_name(folder_id)
+    info = provider.folder_info(folder_id)
+    if info is None or by_id.is_dir():  # started by an earlier version
+        return by_id
+    name, sizes = info
+    name = sanitize_filename(name).strip(" .") if name else ""
+
+    def free(path):
+        files = ((path / sanitize_filename(f), size) for f, size in sizes.items())
+        return all(_is_same_file(f, size) for f, size in files if f.exists())
+
+    if not name:
+        return base if free(base) else by_id
+    path, n = base / name, 1
+    while not free(path):
+        n += 1
+        path = base / f"{name} ({n})"
+    return path
+
+
 def sanitize_filename(name, max_len=150):
     if not name:
         return "download.bin"

@@ -85,6 +85,13 @@ class SiteProvider(ABC):
         extract_folder_id is implemented."""
         return []
 
+    def folder_info(self, folder_id):
+        """(name, {filename: size}) of a folder resolve_folder() just listed,
+        to name its subfolder. A name of "" means it has none and its files
+        go straight to the output folder. None: the site doesn't tell, so the
+        subfolder is named after the id."""
+        return None
+
     @abstractmethod
     def download_url(self, file_id, proxies=None):
         """Return the direct URL to GET/HEAD for downloading file_id.
