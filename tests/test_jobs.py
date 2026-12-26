@@ -164,3 +164,18 @@ def test_missing_file_can_be_queued_while_the_job_runs(make_manager, monkeypatch
     m.retry_job(job.id)                          # doesn't ask all over again
     wait_for(finished(job))
     assert job.status == "done"
+
+
+def test_jobs_share_one_proxy_list_and_save_together(make_manager, monkeypatch):
+    built, saved = [], []
+    monkeypatch.setattr(jobs.proxy_sources, "build_pool", lambda _: (built.append(1) or object(), None))
+    monkeypatch.setattr(jobs, "download_file", lambda *a, **k: (True, None))
+    monkeypatch.setattr(jobs, "SAVE_EVERY", 0.2)
+    real = jobs.Job.to_persist_dict
+    monkeypatch.setattr(jobs.Job, "to_persist_dict", lambda self: saved.append(self.id) or real(self))
+    m = make_manager()
+    made = [m.create_job("file", FILE + str(i), proxy_mode="proxy") for i in range(4)]
+    wait_for(lambda: all(finished(j)() for j in made))
+    assert len(built) == 1
+    wait_for(lambda: m._jobs_file.exists() and [j["status"] for j in json.loads(m._jobs_file.read_text())] == ["done"] * 4)
+    assert len(saved) <= 12                      # three saves at most, not one per change

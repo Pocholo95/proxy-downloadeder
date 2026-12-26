@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 _lock = threading.Lock()
+_cache = {}  # path -> (mtime and size, content), since it's read once per file
 
 
 def _path(state_dir):
@@ -25,10 +26,15 @@ def _key(site, file_id):
 
 
 def _load(state_dir):
+    """Shared with every caller: copy it before changing it."""
     path = _path(state_dir)
     try:
-        if path.exists():
-            return json.loads(path.read_text())
+        stat = path.stat()
+        version = (stat.st_mtime_ns, stat.st_size)
+        cached = _cache.get(path)
+        if not cached or cached[0] != version:
+            cached = _cache[path] = (version, json.loads(path.read_text()))
+        return cached[1]
     except Exception:
         pass
     return {}
@@ -60,7 +66,7 @@ def owner_of(state_dir, path):
 
 def record(state_dir, site, file_id, path):
     with _lock:
-        data = _load(state_dir)
+        data = dict(_load(state_dir))
         data[_key(site, file_id)] = {"path": str(path), "recorded_at": time.time()}
         _save(state_dir, data)
 
@@ -107,7 +113,7 @@ def get_entry(state_dir, key):
 
 def delete(state_dir, key):
     with _lock:
-        data = _load(state_dir)
+        data = dict(_load(state_dir))
         if key not in data:
             return False
         del data[key]

@@ -95,6 +95,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
 
             if r.status_code not in (200, 206):
                 console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
+                time.sleep(0.3)
                 continue
 
             total_size = int(r.headers.get("Content-Length", 0))
@@ -145,6 +146,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
             r = requests.get(url, headers=dl_headers, proxies=proxies, stream=True, timeout=TIMEOUT)
             if r.status_code not in (200, 206):
                 console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
+                time.sleep(0.3)
                 continue
 
             bytes_dl         = resume_from

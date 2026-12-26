@@ -8,11 +8,15 @@ import requests
 from rich.progress import Progress, BarColumn
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from ..config import VALIDATION_TIMEOUT, MAX_VAL_THREADS, PROXY_REFRESH_WAIT
+from ..config import VALIDATION_TIMEOUT, MAX_VAL_THREADS, ENOUGH_PROXIES, PROXY_REFRESH_WAIT
 from ..ui import console
 from ..utils import normalize_proxy
 
 VALIDATION_URL = "http://httpbin.org/get"
+
+# One validation at a time in the whole process: each opens MAX_VAL_THREADS
+# connections, and a few together run out of file descriptors.
+_validation_lock = threading.Lock()
 
 
 def fetch_proxy_list(proxies_url):
@@ -57,7 +61,13 @@ class ProxyPool:
         proxies_to_test = [p for p in proxies_to_test if not self.cache.is_blacklisted(p)]
         if not proxies_to_test:
             return []
+        with _validation_lock:
+            return self._validate_now(proxies_to_test)
+
+    def _validate_now(self, proxies_to_test):
+        """Stops as soon as there are enough; the rest can wait for a reload."""
         console.print(f"[cyan]🔍 Validating {len(proxies_to_test)} proxies...[/cyan]")
+        tested = 0
         working = []
         with Progress("[progress.description]{task.description}", BarColumn(),
                       "[progress.percentage]{task.percentage:>3.0f}%", console=console.current) as bar:
@@ -66,6 +76,7 @@ class ProxyPool:
                 futures = {ex.submit(self._validate_one, p): p for p in proxies_to_test}
                 for future in as_completed(futures):
                     self.tested_count += 1
+                    tested += 1
                     try:
                         if future.result():
                             p = futures[future]
@@ -74,8 +85,11 @@ class ProxyPool:
                             self.cache.add(p)
                     except: pass
                     bar.advance(task)
-        rate = len(working) / len(proxies_to_test) * 100 if proxies_to_test else 0
-        console.print(f"[green]✓ {len(working)}/{len(proxies_to_test)} working ({rate:.1f}%)[/green]")
+                    if len(working) >= ENOUGH_PROXIES:
+                        ex.shutdown(wait=False, cancel_futures=True)
+                        break
+        rate = len(working) / tested * 100 if tested else 0
+        console.print(f"[green]✓ {len(working)}/{tested} working ({rate:.1f}%)[/green]")
         return working
 
     def initial_load(self):
@@ -105,6 +119,7 @@ class ProxyPool:
             self.cache.clear_blacklists()
             cached = set(self.cache.get_all())
             to_test = [p for p in new if p not in cached]
+            random.shuffle(to_test)
             with self.lock:
                 self.all_proxies = new
                 self.available.clear()
@@ -127,7 +142,10 @@ class ProxyPool:
         with self.lock:
             if self.available:
                 return self.available.pop(0)
-        with self.reload_lock:
+        while not self.reload_lock.acquire(timeout=1):  # another download is reloading it
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+        try:
             with self.lock:
                 if self.available:  # another download reloaded it meanwhile
                     return self.available.pop(0)
@@ -136,11 +154,16 @@ class ProxyPool:
                 with self.lock:
                     if self.available:
                         return self.available.pop(0)
+        finally:
+            self.reload_lock.release()
         return None
 
     def mark_working(self, proxy):
         self.cache.add(proxy)
         self.last_working = proxy
+        with self.lock:  # the next file can use it right away
+            if proxy not in self.available:
+                self.available.insert(0, proxy)
 
     def mark_failed(self, proxy):
         self.cache.mark_failed(proxy)

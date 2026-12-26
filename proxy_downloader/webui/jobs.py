@@ -19,6 +19,7 @@ next load, since the worker thread that owned it is gone (the partial .part
 file on disk is untouched, so retrying/resubmitting just resumes it). Jobs that
 were still waiting in the queue are simply queued again.
 """
+import atexit
 import json
 import re
 import sys
@@ -47,6 +48,9 @@ TERMINAL_STATUSES = {"done", "done_with_errors", "error", "cancelled"}
 INFLIGHT_STATUSES = {"queued", "resolving", "fetching_proxies", "running", "cancelling"}
 MAX_HISTORY = 300
 DEFAULT_MAX_DOWNLOADS = 3
+MAX_SAVED_LOG = 300
+SAVE_EVERY = 1
+POOL_IDLE = 600
 MAX_DOWNLOADS = 20
 
 
@@ -195,7 +199,7 @@ class Job:
 
     def to_persist_dict(self):
         d = self.to_dict()
-        d["log"] = list(self.log_lines)
+        d["log"] = list(self.log_lines)[-MAX_SAVED_LOG:]
         d["hold"] = self.hold
         return d
 
@@ -239,7 +243,9 @@ class JobManager:
         self._ready = []                # jobs with files left to start
         self._active = []               # (job, item) downloading now
         self._wake = threading.Event()
-        self._unsaved = False
+        self._unsaved = threading.Event()
+        self._save_lock = threading.Lock()
+        self._shared_pool = None        # (source, last used, pool)
         self._pool_lock = threading.Lock()
         self._optimize_lock = threading.Lock()
 
@@ -249,6 +255,8 @@ class JobManager:
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="job-worker")
         self._worker.start()
         threading.Thread(target=self._dispatch_loop, daemon=True, name="job-dispatcher").start()
+        threading.Thread(target=self._save_loop, daemon=True, name="job-saver").start()
+        atexit.register(self._save)
 
     # ── simultaneous downloads ──
     def _load_max_downloads(self):
@@ -366,17 +374,27 @@ class JobManager:
             self.jobs[job.id] = job
             self.order.append(job.id)
 
-    def _persist_soon(self):
-        """For callers holding a job.lock: _persist() takes _meta_lock and then
-        every job.lock, so calling it there could deadlock."""
-        self._unsaved = True
-        self._wake.set()
-
     def _persist(self):
-        with self._meta_lock:
-            self._prune_locked()
+        """Asks for a save. The whole history is one file, so the changes of
+        about a second are written together, on a thread of their own."""
+        self._unsaved.set()
+
+    def _save_loop(self):
+        while True:
+            self._unsaved.wait()
+            time.sleep(SAVE_EVERY)
+            self._save()
+
+    def _save(self):
+        with self._save_lock:
+            if not self._unsaved.is_set():
+                return
+            self._unsaved.clear()
+            with self._meta_lock:
+                self._prune_locked()
+                jobs = [self.jobs[i] for i in self.order if i in self.jobs]
             try:
-                payload = [self.jobs[i].to_persist_dict() for i in self.order if i in self.jobs]
+                payload = [job.to_persist_dict() for job in jobs]
                 tmp_path = self._jobs_file.with_suffix(".json.tmp")
                 tmp_path.write_text(json.dumps(payload))
                 tmp_path.replace(self._jobs_file)
@@ -607,7 +625,8 @@ class JobManager:
                 if not provider:
                     raise ValueError("Sitio no reconocido")
                 src.items[item_index] = self._again(it, provider)
-                self._persist_soon()
+                self._persist()
+                self._wake.set()
                 return src
             if src.status not in TERMINAL_STATUSES or src.status == "done":
                 raise ValueError("Solo se puede reintentar un trabajo terminado con fallos")
@@ -679,7 +698,7 @@ class JobManager:
                         it["status"] == "needs_confirm" for it in job.items):
                     failed = sum(1 for it in job.items if it["status"] == "failed")
                     job.status = "done" if failed == 0 else "done_with_errors"
-                self._persist_soon()
+                self._persist()
                 return job
 
             # redownload
@@ -692,7 +711,8 @@ class JobManager:
             if job.status not in TERMINAL_STATUSES:
                 # Still going (or held): it just joins the files that are
                 # waiting, and the dispatcher gives it a slot when there is one.
-                self._persist_soon()
+                self._persist()
+                self._wake.set()
                 return job
             job.status = "queued"
             job.error = None
@@ -787,9 +807,8 @@ class JobManager:
         while True:
             self._wake.wait()
             self._wake.clear()
-            unsaved, self._unsaved = self._unsaved, False
             try:
-                if self._dispatch() or unsaved:
+                if self._dispatch():
                     self._persist()
             except Exception as e:
                 console.print(f"[red]✗ Dispatcher: {type(e).__name__}: {e}[/red]")
@@ -824,7 +843,9 @@ class JobManager:
                         continue
                     # Direct files first (stable sort), so they don't wait for
                     # the proxies another file of the same job needs.
-                    for item in sorted(pending, key=lambda it: _job_uses_proxy(it["provider"], job.proxy_args())):
+                    providers = {it["site"]: it["provider"] for it in pending}
+                    proxied = {name: _job_uses_proxy(p, job.proxy_args()) for name, p in providers.items()}
+                    for item in sorted(pending, key=lambda it: proxied[it["site"]]):
                         # Downloaded ones may still be optimizing their video;
                         # that doesn't take a slot.
                         busy = [it for _, it in self._active if it["status"] == "running"]
@@ -886,6 +907,19 @@ class JobManager:
         owner = download_history.owner_of(self.state_dir, path)
         return owner is not None and owner != (item["site"], item["file_id"])
 
+    def _get_proxy_pool(self):
+        """One pool for every job: they'd validate the same list on their own."""
+        with self._pool_lock:
+            source, error = proxy_sources.get_active_source(), None
+            if self._shared_pool:
+                old, used, pool = self._shared_pool
+                if old == source and time.time() - used < POOL_IDLE:
+                    self._shared_pool = (source, time.time(), pool)
+                    return pool, None
+            pool, error = proxy_sources.build_pool(str(self.state_dir / "working_proxies.json"))
+            self._shared_pool = (source, time.time(), pool) if pool else None
+            return pool, error
+
     def _ensure_proxy_pool(self, job):
         """Fetched at most once per job, and only when a file that wants a
         proxy comes up: a big public list takes a while to validate, and
@@ -897,8 +931,7 @@ class JobManager:
                 if job.status == "running":
                     job.status = "fetching_proxies"
             self._persist()
-            with self._pool_lock:  # the second job finds the list already validated
-                pool, error = proxy_sources.build_pool(str(self.state_dir / "working_proxies.json"))
+            pool, error = self._get_proxy_pool()
             if error:
                 job.log(error)
             with job.lock:
