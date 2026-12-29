@@ -7,13 +7,14 @@ import {
 const root = document.getElementById("view-vigiladas");
 root.innerHTML = String(html`
   <div class="page-intro"><h1>Carpetas vigiladas</h1>
-    <p class="muted">Se descargan al agregarlas y luego se revisan solas. Solo baja lo nuevo: si borras un archivo tuyo, no vuelve.</p></div>
+    <p class="muted">Se descargan al agregarlas y luego se revisan solas. Solo baja lo nuevo: si borras un archivo tuyo, no vuelve. Para juntar varios enlaces en una carpeta, ponles el mismo nombre.</p></div>
   <form class="panel watch-form">
     <label class="field wide"><span>Enlace de la carpeta o álbum</span><input type="url" name="url" required placeholder="https://bunkr.cr/a/…"></label>
-    <label class="field"><span>Nombre (opcional)</span><input type="text" name="folder"></label>
+    <label class="field"><span>Nombre (opcional)</span><input type="text" name="folder" list="watch-names" autocomplete="off"></label>
     <label class="field narrow"><span>Cada (horas)</span><input type="number" name="hours" min="1" value="24" required></label>
     <button type="submit" class="btn primary">Vigilar</button>
   </form>
+  <datalist id="watch-names"></datalist>
   <div id="watch-list"></div>`);
 const listEl = document.getElementById("watch-list");
 const form = root.querySelector("form");
@@ -77,7 +78,7 @@ function news(w) {
   return html`<div class="news"><p class="muted">Nada nuevo desde que la vigilas${w.initial_count ? `, aparte de la descarga inicial de ${plural(w.initial_count, "archivo", "archivos")}` : ""}.</p></div>`;
 }
 
-function row(w) {
+function row(w, shared) {
   const failed = w.last_status === "error";
   const isOpen = open.has(w.id);
   const soon = w.next_check - Date.now() / 1000;
@@ -90,13 +91,13 @@ function row(w) {
   const detail = finds[w.id]?.batches;
   return html`<li class="task" data-key="${w.id}" data-id="${w.id}"><div class="task-row">
     <button type="button" class="icon-btn expand" data-act="toggle" aria-expanded="${isOpen ? "true" : "false"}" aria-label="Ver hallazgos y ajustes">${icon("chevron")}</button>
-    <div class="task-main"><div class="task-name" title="${w.name || w.url}">${w.name || siteLink(w.url, w.url)}</div>
-      ${w.name ? html`<div class="watch-url">${siteLink(w.url, w.url)}</div>` : ""}
+    <div class="task-main"><div class="task-name" title="${shared ? w.url : w.name || w.url}">${(!shared && w.name) || siteLink(w.url, w.url)}</div>
+      ${w.name && !shared ? html`<div class="watch-url">${siteLink(w.url, w.url)}</div>` : ""}
       <div class="facts">${facts.map((f) => html`<span>${f}</span>`)}</div>
       ${failed ? html`<div class="msg bad-text">${w.last_error}</div>` : ""}</div>
     <div class="acts">
       <button type="button" class="btn small" data-act="check" ${w.checking ? "disabled" : ""}>Revisar ahora</button>
-      ${rel != null && w.last_check ? html`<a class="btn small quiet" href="${filesHref(rel)}">Ver en Archivos</a>` : ""}
+      ${rel != null && w.last_check && !shared ? html`<a class="btn small quiet" href="${filesHref(rel)}">Ver en Archivos</a>` : ""}
       ${iconBtn("copy", "link", "Copiar enlace")}
     </div></div>
     ${news(w)}
@@ -105,15 +106,31 @@ function row(w) {
       <div class="watch-tools">
         <label class="every">Revisar cada <input type="number" min="1" data-ctl="${w.interval_hours}" value="${w.interval_hours}" aria-label="Horas entre revisiones"> horas</label>
         <span class="grow"></span>
+        ${shared ? "" : html`<button type="button" class="btn small quiet" data-act="join">Agregar otro enlace</button>`}
         <button type="button" class="btn small quiet" data-act="pause">${w.enabled ? "Pausar" : "Reanudar"}</button>
         ${iconBtn("edit", "edit", "Cambiar enlace")}${iconBtn("remove", "trash", "Dejar de vigilar")}
       </div></div>` : ""}
   </li>`;
 }
+// Links that save in the same folder go together.
+function folderGroup(list) {
+  if (list.length === 1) return row(list[0]);
+  const rel = relPath(list[0].folder);
+  return html`<li class="watch-group" data-key="g:${list[0].folder}" data-id="${list[0].id}">
+    <header><h2>${icon("folder")}${list[0].folder.replaceAll("\\", "/").split("/").pop()}</h2><span class="muted">${plural(list.length, "enlace", "enlaces")}</span><span class="grow"></span>
+      <button type="button" class="btn small quiet" data-act="join">Agregar otro enlace</button>
+      ${rel != null ? html`<a class="btn small quiet" href="${filesHref(rel)}">Ver en Archivos</a>` : ""}</header>
+    <ul class="tasks">${list.map((w) => row(w, true))}</ul></li>`;
+}
 function draw() {
   const order = (w) => w.latest?.at || 0;
+  const groups = new Map();
+  for (const w of [...(items || [])].sort((a, b) => order(b) - order(a) || b.created_at - a.created_at)) {
+    groups.set(w.folder, [...(groups.get(w.folder) || []), w]);
+  }
+  patch(document.getElementById("watch-names"), html`${[...new Set((items || []).map((w) => w.name).filter(Boolean))].map((n) => html`<option value="${n}"></option>`)}`);
   patch(listEl, !items ? html`<p class="muted">Cargando…</p>` : items.length
-    ? html`<ul class="tasks">${[...items].sort((a, b) => order(b) - order(a) || b.created_at - a.created_at).map(row)}</ul>`
+    ? html`<ul class="tasks">${[...groups.values()].map(folderGroup)}</ul>`
     : html`<p class="empty">Todavía no vigilas ninguna carpeta.</p>`);
 }
 
@@ -153,6 +170,10 @@ onAct(listEl, {
   edit: act(async (w) => {
     const url = await promptDialog("Cambiar enlace", "Enlace nuevo, por ejemplo si el sitio cambió de dominio", w.url, "Guardar");
     if (url && url !== w.url) await patchApi(`/api/watchers/${w.id}`, { url });
+  }),
+  join: act(async (w) => {
+    const url = await promptDialog("Agregar otro enlace", "Enlace de otra carpeta o álbum. Se guarda en esta misma carpeta y se omite lo que ya esté", "", "Vigilar");
+    if (url?.trim()) { await post("/api/watchers", { url: url.trim(), join: w.id }); toast("Enlace agregado"); }
   }),
   remove: act(async (w) => {
     if (await confirmDialog("Dejar de vigilar", "Ya no se buscarán archivos nuevos. Lo descargado se queda.", "Dejar de vigilar")) await del(`/api/watchers/${w.id}`);

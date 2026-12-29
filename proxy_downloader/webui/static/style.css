@@ -251,6 +251,9 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .find { display: flex; align-items: center; gap: 12px; }
 .find .file-name { min-height: 36px; }
 .find-status { margin-left: auto; font-size: .87rem; text-align: right; }
+.watch-group { border: 1px solid var(--line); border-radius: var(--r); padding: 12px; }
+.watch-group > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0 4px 10px; }
+.watch-group h2 { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
 .watch-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .87rem; }
 .watch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) 190px 230px 100px; gap: 16px; align-items: center; }

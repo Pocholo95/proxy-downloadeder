@@ -275,6 +275,11 @@ cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los
 previos a esta función se reconstruyen con el historial de descargas. Lo que
 llegó desde tu última visita sale como "Nuevo" y se cuenta en el menú.
 
+Varios enlaces pueden guardar en una misma carpeta: ponles el mismo nombre o usa
+**Agregar otro enlace**. Si ya hay un archivo con el mismo nombre y tamaño, se
+omite; si solo coincide el nombre, el nuevo se guarda como "nombre (2)". Un
+archivo repetido con otro nombre no se detecta.
+
 Interfaz web sobre el mismo motor de descarga: pegás una URL (o una carpeta,
 o un batch de varias líneas), elegís carpeta de salida y modo de proxy, y
 seguís el progreso de cada archivo desde el navegador. Baja varios

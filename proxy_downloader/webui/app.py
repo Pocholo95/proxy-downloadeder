@@ -198,6 +198,7 @@ def api_create_watcher():
             24 if data.get("interval_hours") is None else data.get("interval_hours"),
             files_api.download_dir(OUTPUT_DIR, data.get("output_dir")),
             data.get("name") or None,
+            data.get("join") or None,
         )
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

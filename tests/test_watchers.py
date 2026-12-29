@@ -66,3 +66,36 @@ def test_finds_carry_the_link_of_each_file(watch, monkeypatch, bunkr):
     m._check(wid)
     assert m.finds(wid)[0]["files"][0]["url"] == page
     assert watchers.registry.get("gofile").file_url("abc") == "https://gofile.io/d/abc"
+
+
+def test_two_links_share_a_folder_without_repeating_or_losing_files(watch, monkeypatch, bunkr):
+    remote = {"bunkr.si:xyz": [("a1", "uno.jpg"), ("a2", "dos.jpg")],
+              "bunkr.si:otro": [("b1", "uno.jpg"), ("b2", "dos.jpg"), ("b3", "tres.jpg")]}
+    text = {"a1": "perro", "a2": "gato", "b1": "perro", "b2": "otro perro", "b3": "tres"}
+    monkeypatch.setattr(bunkr, "resolve_folder", lambda fid: remote[fid])
+    monkeypatch.setattr(bunkr, "check_size", lambda fid: len(text[fid]))
+    fetched = []
+
+    def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
+        path = watchers.Path(dest, hint)
+        path.write_text(text[file_id])
+        fetched.append(file_id)
+        progress_cb("done", filename=hint, path=str(path))
+        return True, None
+    monkeypatch.setattr("proxy_downloader.webui.jobs.download_direct_requests", fake)
+    m = watch()
+
+    def check(wid):
+        m._check(wid)
+        wait_for(finished(m.jobs.get(m._watchers[wid]["last_job_id"])))
+    first = m.add(ALBUM, name="Perritos")["id"]
+    check(first)
+    second = m.add("https://bunkr.si/a/otro", join=first)["id"]
+    check(second)
+    folder = m.jobs.base_output_dir / "Perritos"
+    assert {p.name: p.read_text() for p in folder.iterdir()} == {
+        "uno.jpg": "perro", "dos.jpg": "gato", "dos (2).jpg": "otro perro", "tres.jpg": "tres"}
+    (folder / "uno.jpg").unlink()                # deleted on purpose: neither link brings it back
+    check(first)
+    check(second)
+    assert sorted(fetched) == ["a1", "a2", "b2", "b3"]
