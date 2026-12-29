@@ -56,3 +56,13 @@ def test_old_watchers_get_their_past_discoveries_from_history(watch, tmp_path):
     w = m.list()[0]
     assert (w["initial_count"], w["latest"]["names"], w["latest"]["at"]) == (2, ["c"], 3 * day)
     assert m.finds("w1")[0]["files"][0]["status"] == "gone"
+
+
+def test_finds_carry_the_link_of_each_file(watch, monkeypatch, bunkr):
+    page = "https://bunkr.si/f/uno"
+    monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [(page, "uno.jpg")])
+    m = watch()
+    wid = m.add(ALBUM)["id"]
+    m._check(wid)
+    assert m.finds(wid)[0]["files"][0]["url"] == page
+    assert watchers.registry.get("gofile").file_url("abc") == "https://gofile.io/d/abc"

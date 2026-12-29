@@ -116,6 +116,9 @@ class FilesterProvider(SiteProvider):
             self._name_cache[file_id] = data["name"]
         return f"{server}/v2/{quote(file_path)}?token={quote(token)}&download=true"
 
+    def file_url(self, file_id):
+        return f"https://filester.me/d/{file_id}"
+
     def request_headers(self, file_id):
         return {"User-Agent": USER_AGENT, "Referer": f"https://filester.me/d/{file_id}"}
 

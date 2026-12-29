@@ -187,6 +187,9 @@ class GofileProvider(SiteProvider):
             raise FileUnavailable("gofile no devolvió un link de descarga para este archivo")
         return link
 
+    def file_url(self, file_id):
+        return f"https://gofile.io/d/{file_id}"
+
     def request_headers(self, file_id):
         token = self._ensure_token()
         return {

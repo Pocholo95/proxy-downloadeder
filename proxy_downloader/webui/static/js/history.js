@@ -1,5 +1,5 @@
 // Historial: every file ever downloaded, used to avoid fetching it twice.
-import { api, attempt, bytes, confirmDialog, filesHref, html, icon, iconBtn, onAct, parentDir, patch, post, previewDialog, toast, when } from "./core.js";
+import { api, attempt, bytes, confirmDialog, copy, filesHref, html, icon, iconBtn, onAct, parentDir, patch, post, previewDialog, toast, when } from "./core.js";
 import { refreshNow } from "./tasks.js";
 
 const root = document.getElementById("view-historial");
@@ -22,7 +22,7 @@ function row(e) {
     <span class="muted file-size">${e.exists ? bytes(e.size) : html`<span class="warn-text">Ya no está en disco</span>`}</span>
     <span class="muted file-date">${e.site}, ${when(e.recorded_at)}</span>
     <div class="acts">${e.exists && e.rel_path ? html`<a class="btn small quiet" href="${filesHref(parentDir(e.rel_path))}">Ver en Archivos</a>` : ""}
-      <button type="button" class="btn small quiet" data-act="again">Descargar de nuevo</button>${iconBtn("forget", "x", "Olvidar este registro")}</div></li>`;
+      <button type="button" class="btn small quiet" data-act="again">Descargar de nuevo</button>${e.url ? iconBtn("copy", "link", "Copiar enlace") : ""}${iconBtn("forget", "x", "Olvidar este registro")}</div></li>`;
 }
 function draw() {
   if (!items) return patch(listEl, html`<p class="muted">Cargando…</p>`);
@@ -39,6 +39,7 @@ const of = (btn) => items.find((e) => e.key === btn.closest("[data-id]").dataset
 onAct(root, {
   preview: (btn) => previewDialog(of(btn).rel_path, of(btn).kind),
   more() { limit += PAGE; draw(); },
+  copy: (btn) => copy(of(btn).url),
   async forget(btn) { await attempt(() => post("/api/history/delete", { key: of(btn).key })); load(); },
   async again(btn) {
     const e = of(btn);

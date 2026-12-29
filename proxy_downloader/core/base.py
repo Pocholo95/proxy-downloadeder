@@ -117,6 +117,11 @@ class SiteProvider(ABC):
         """
         raise NotImplementedError
 
+    def file_url(self, file_id):
+        """Address of the file's page on the site, to show and share it. None
+        if the site has no page for a single file."""
+        return None
+
     def request_headers(self, file_id):
         """Extra headers to send with every request for this file (Referer, UA,
         Cookie, etc.). Called AFTER download_url() on every attempt, so it's

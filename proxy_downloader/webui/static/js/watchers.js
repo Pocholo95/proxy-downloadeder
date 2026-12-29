@@ -1,7 +1,7 @@
 // Vigiladas: folders checked on a schedule, and what each check discovered.
 import {
   ago, api, attempt, confirmDialog, copy, del, eta, filesHref, html, icon, iconBtn, onAct, parentDir,
-  patch, patchApi, plural, post, previewDialog, promptDialog, relPath, toast, when,
+  patch, patchApi, plural, post, previewDialog, promptDialog, relPath, siteLink, toast, when,
 } from "./core.js";
 
 const root = document.getElementById("view-vigiladas");
@@ -46,7 +46,8 @@ function fileLine(f) {
   return html`<li class="find"><span class="dot ${tone}"></span>
     ${rel && f.kind ? html`<button type="button" class="file-name" data-act="preview" data-rel="${rel}" data-kind="${f.kind}">${label}</button>`
       : rel ? html`<a class="file-name" href="${filesHref(parentDir(rel))}">${label}</a>` : html`<span class="file-name">${label}</span>`}
-    ${text ? html`<span class="muted find-status">${text}</span>` : ""}</li>`;
+    <span class="muted find-status">${text}</span>
+    ${f.url ? html`<div class="acts">${siteLink(f.url, icon("open"), "icon-btn")}${iconBtn("copy-file", "link", "Copiar enlace", html`data-link="${f.url}"`)}</div>` : ""}</li>`;
 }
 
 function batch(w, b) {
@@ -89,12 +90,14 @@ function row(w) {
   const detail = finds[w.id]?.batches;
   return html`<li class="task" data-key="${w.id}" data-id="${w.id}"><div class="task-row">
     <button type="button" class="icon-btn expand" data-act="toggle" aria-expanded="${isOpen ? "true" : "false"}" aria-label="Ver hallazgos y ajustes">${icon("chevron")}</button>
-    <div class="task-main"><div class="task-name" title="${w.url}">${w.name || w.url}</div>
+    <div class="task-main"><div class="task-name" title="${w.name || w.url}">${w.name || siteLink(w.url, w.url)}</div>
+      ${w.name ? html`<div class="watch-url">${siteLink(w.url, w.url)}</div>` : ""}
       <div class="facts">${facts.map((f) => html`<span>${f}</span>`)}</div>
       ${failed ? html`<div class="msg bad-text">${w.last_error}</div>` : ""}</div>
     <div class="acts">
       <button type="button" class="btn small" data-act="check" ${w.checking ? "disabled" : ""}>Revisar ahora</button>
       ${rel != null && w.last_check ? html`<a class="btn small quiet" href="${filesHref(rel)}">Ver en Archivos</a>` : ""}
+      ${iconBtn("copy", "link", "Copiar enlace")}
     </div></div>
     ${news(w)}
     ${isOpen ? html`<div class="watch-detail">
@@ -103,7 +106,7 @@ function row(w) {
         <label class="every">Revisar cada <input type="number" min="1" data-ctl="${w.interval_hours}" value="${w.interval_hours}" aria-label="Horas entre revisiones"> horas</label>
         <span class="grow"></span>
         <button type="button" class="btn small quiet" data-act="pause">${w.enabled ? "Pausar" : "Reanudar"}</button>
-        ${iconBtn("copy", "link", "Copiar enlace")}${iconBtn("edit", "edit", "Cambiar enlace")}${iconBtn("remove", "trash", "Dejar de vigilar")}
+        ${iconBtn("edit", "edit", "Cambiar enlace")}${iconBtn("remove", "trash", "Dejar de vigilar")}
       </div></div>` : ""}
   </li>`;
 }
@@ -146,6 +149,7 @@ onAct(listEl, {
   check: act((w) => post(`/api/watchers/${w.id}/check`)),
   pause: act((w) => patchApi(`/api/watchers/${w.id}`, { enabled: !w.enabled })),
   copy: (btn) => copy(of(btn).url),
+  "copy-file": (btn) => copy(btn.dataset.link),
   edit: act(async (w) => {
     const url = await promptDialog("Cambiar enlace", "Enlace nuevo, por ejemplo si el sitio cambió de dominio", w.url, "Guardar");
     if (url && url !== w.url) await patchApi(`/api/watchers/${w.id}`, { url });

@@ -144,6 +144,7 @@ const PATHS = {
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
   sliders: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
   magnet: "M5 4v7a7 7 0 0 0 14 0V4h-5v7a2 2 0 0 1-4 0V4zM5 8h5M14 8h5",
+  open: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   dots: "M12 5h.01M12 12h.01M12 19h.01", grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", rows: "M4 6h16M4 12h16M4 18h16",
   sort: "M7 4v16M3 16l4 4 4-4M13 6h8M13 12h6M13 18h3", arrowup: "M12 20V5M6 11l6-6 6 6",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v5M12 8h.01",
@@ -338,6 +339,10 @@ export async function copy(text, done = "Enlace copiado") {
   }
   toast(done);
 }
+
+// Opens a page of a site in another tab.
+export const siteLink = (url, label, cls = "") => (/^https?:\/\//i.test(url || "")
+  ? html`<a class="${cls}" href="${url}" target="_blank" rel="noopener noreferrer" title="${url}" ${cls ? html`aria-label="Abrir en el sitio"` : ""}>${label}</a>` : label && !cls ? html`<span>${label}</span>` : "");
 
 // One click listener per view: data-act names the handler to run.
 export function onAct(root, handlers) {

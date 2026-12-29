@@ -157,6 +157,7 @@ class WatcherManager:
             site, folder = w["site"], _sub_dir(w)
             batches = [dict(b) for b in w["batches"]]
         history = download_history.snapshot(self.state_dir)
+        provider = registry.get(site)
         for b in batches:
             job = self.jobs.get(b["job_id"]) if b.get("job_id") else None
             items = {it["file_id"]: it["status"] for it in job.to_dict()["items"]} if job else {}
@@ -165,7 +166,8 @@ class WatcherManager:
                 recorded = history.get(download_history.snapshot_key(site, f["id"]))
                 path = Path(recorded) if recorded else folder / sanitize_filename(f["name"])
                 status = "done" if path.is_file() else "gone" if recorded else items.get(f["id"], "missing")
-                files.append({"name": f["name"], "status": status, "path": str(path) if status == "done" else None})
+                files.append({"name": f["name"], "status": status, "path": str(path) if status == "done" else None,
+                              "url": provider.file_url(f["id"]) if provider else None})
             b["files"] = files
         return batches
 

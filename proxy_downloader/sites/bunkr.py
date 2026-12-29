@@ -247,6 +247,9 @@ class BunkrProvider(SiteProvider):
             return cdn_url  # signing failed but we still have a (maybe-unsigned) link
         return f"{cdn_url}?token={token}&ex={expires}"
 
+    def file_url(self, file_id):
+        return file_id  # already an address
+
     def request_headers(self, file_id):
         return {"User-Agent": USER_AGENT, "Referer": DOWNLOAD_REFERER}
 

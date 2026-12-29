@@ -154,7 +154,7 @@ input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(-
 .page-head .acts { gap: 8px; }
 .files { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); overflow: hidden; }
 .file { display: grid; grid-template-columns: auto minmax(0, 1fr) 110px 170px 224px; align-items: center; gap: 14px; padding: 5px 14px; min-height: 50px; }
-.file.history { grid-template-columns: minmax(0, 1fr) 140px 230px 330px; }
+.file.history { grid-template-columns: minmax(0, 1fr) 140px 230px 370px; }
 .file + .file { border-top: 1px solid var(--line); }
 .file:hover { background: color-mix(in oklch, var(--surface), var(--raised) 50%); }
 .file-name { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; padding: 0; border: 0; background: none; color: var(--text); text-align: left; text-decoration: none; }
@@ -251,6 +251,7 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .find { display: flex; align-items: center; gap: 12px; }
 .find .file-name { min-height: 36px; }
 .find-status { margin-left: auto; font-size: .87rem; text-align: right; }
+.watch-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .87rem; }
 .watch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) 190px 230px 100px; gap: 16px; align-items: center; }
 .setting .field { gap: 3px; }
@@ -319,7 +320,7 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
   .fx-head, .fx-row { grid-template-columns: 18px minmax(0, 1fr) 110px 170px 34px; }
   .fx-kind { display: none; }
   .file { grid-template-columns: auto minmax(0, 1fr) 100px 224px; }
-  .file.history { grid-template-columns: minmax(0, 1fr) 140px 330px; }
+  .file.history { grid-template-columns: minmax(0, 1fr) 140px 370px; }
   .file-date { display: none; }
 }
 @media (max-width: 760px) {
@@ -353,8 +354,12 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
   .menu button { min-height: 44px; }
   .news, .watch-detail { margin-left: 0; }
   .find { flex-wrap: wrap; }
-  .find .file-name { max-width: calc(100% - 24px); }
-  .find-status { flex-basis: 100%; margin: -6px 0 4px 24px; text-align: left; }
+  .batch, .batch ul, .find { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .watch-detail { grid-template-columns: minmax(0, 1fr); }
+  .find .file-name { flex: 1; min-width: 0; }
+  .find .acts { flex: none; width: auto; margin: 0; }
+  .find-status:empty { display: none; }
+  .find-status { order: 1; flex-basis: 100%; margin: -6px 0 4px 24px; text-align: left; }
   .info > div { grid-template-columns: 1fr; gap: 0; }
   .dialog footer { flex-wrap: wrap; }
   .watch-form { grid-template-columns: 1fr 1fr; }

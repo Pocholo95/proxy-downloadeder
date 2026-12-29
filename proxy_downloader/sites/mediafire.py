@@ -121,6 +121,9 @@ class MediafireProvider(SiteProvider):
         # Return None: the engine treats that as retryable with a new proxy.
         return href.group(1) if href else None
 
+    def file_url(self, file_id):
+        return f"https://www.mediafire.com/file/{file_id}/file"
+
     def request_headers(self, file_id):
         return {"User-Agent": "Mozilla/5.0"}
 

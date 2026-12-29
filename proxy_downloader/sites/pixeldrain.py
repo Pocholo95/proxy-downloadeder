@@ -55,6 +55,9 @@ class PixeldrainProvider(SiteProvider):
     def download_url(self, file_id, proxies=None):
         return f"https://pixeldrain.com/api/file/{file_id}"
 
+    def file_url(self, file_id):
+        return f"https://pixeldrain.com/u/{file_id}"
+
     def request_headers(self, file_id):
         return {"Referer": f"https://pixeldrain.com/u/{file_id}", "User-Agent": "Mozilla/5.0"}
 

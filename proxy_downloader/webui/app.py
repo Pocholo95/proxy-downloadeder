@@ -14,6 +14,7 @@ from werkzeug.utils import secure_filename
 
 from .. import sites  # noqa: F401  (import triggers site provider registration)
 from .. import proxy_sources
+from ..core import registry
 from ..core.torrent import MAX_TORRENT_SIZE, TorrentError
 from ..utils import sanitize_filename
 from . import files as files_api
@@ -139,6 +140,8 @@ def api_list_history():
     for e in entries:
         p = Path(e["path"]) if e.get("path") else None
         e["name"] = p.name if p else None
+        provider = registry.get(e["site"])
+        e["url"] = provider.file_url(e["file_id"]) if provider else None
         e["exists"] = bool(p and p.is_file())
         try:
             e["size"] = p.stat().st_size if e["exists"] else None
