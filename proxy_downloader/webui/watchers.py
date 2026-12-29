@@ -141,6 +141,11 @@ class WatcherManager:
         out.sort(key=lambda w: w["created_at"], reverse=True)
         return out
 
+    def folders(self):
+        """[(local folder, site, remote folder id)] of every watcher."""
+        with self._lock:
+            return [(_sub_dir(w), w["site"], w["folder_id"]) for w in self._watchers.values()]
+
     def finds(self, wid):
         """The watcher's batches, each file with what became of it: "done"
         (plus its path), "gone" (downloaded, no longer on disk), the status

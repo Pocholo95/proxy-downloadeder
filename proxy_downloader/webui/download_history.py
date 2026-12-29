@@ -64,11 +64,47 @@ def owner_of(state_dir, path):
     return tuple(owned[-1].split(":", 1)) if owned else None
 
 
-def record(state_dir, site, file_id, path):
+def record(state_dir, site, file_id, path, folder_id=None):
+    """`folder_id` is the remote folder it came from, if any."""
     with _lock:
         data = dict(_load(state_dir))
-        data[_key(site, file_id)] = {"path": str(path), "recorded_at": time.time()}
+        entry = {"path": str(path), "recorded_at": time.time()}
+        if folder_id:
+            entry["folder_id"] = folder_id
+        data[_key(site, file_id)] = entry
         _save(state_dir, data)
+
+
+def moved(state_dir, old, new):
+    """A file or folder was moved or renamed: its records follow it. A
+    renamed file keeps the name it has on the site in "name"."""
+    old, new = Path(old), Path(new)
+    with _lock:
+        data = dict(_load(state_dir))
+        changed = False
+        for key, entry in data.items():
+            path = Path(entry.get("path") or "")
+            if path == old or old in path.parents:
+                entry = {**entry, "path": str(new / path.relative_to(old))}
+                if path == old and old.name != new.name:
+                    entry.setdefault("name", old.name)
+                data[key] = entry
+                changed = True
+        if changed:
+            _save(state_dir, data)
+
+
+def find_file(state_dir, path):
+    """The record of a file on disk: the one saved to that path or, for
+    files moved before records followed them, the only one with that name
+    whose file is missing."""
+    path = Path(path)
+    entries = _load(state_dir).items()
+    keys = [k for k, v in entries if v.get("path") == str(path)][-1:]
+    if not keys:
+        keys = [k for k, v in entries if v.get("path") and Path(v["path"]).name == path.name
+                and not Path(v["path"]).exists()]
+    return get_entry(state_dir, keys[0]) if len(keys) == 1 else None
 
 
 def snapshot(state_dir):
@@ -108,7 +144,8 @@ def get_entry(state_dir, key):
         return None
     site, _, file_id = key.partition(":")
     return {"key": key, "site": site, "file_id": file_id,
-            "path": entry.get("path"), "recorded_at": entry.get("recorded_at")}
+            "path": entry.get("path"), "recorded_at": entry.get("recorded_at"),
+            "folder_id": entry.get("folder_id"), "name": entry.get("name")}
 
 
 def delete(state_dir, key):

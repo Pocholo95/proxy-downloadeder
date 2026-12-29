@@ -100,6 +100,8 @@ class GofileProvider(SiteProvider):
         r = requests.get(url, headers=headers, proxies=proxies, timeout=15)
         if r.status_code == 429:
             raise RateLimited("gofile: rate limited")
+        if r.status_code == 404:  # not the proxy's fault: retrying won't help
+            raise FileUnavailable("El contenido no existe o fue borrado")
         r.raise_for_status()
         payload = r.json()
         status = payload.get("status")

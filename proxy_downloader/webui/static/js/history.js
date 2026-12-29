@@ -42,7 +42,7 @@ onAct(root, {
   async forget(btn) { await attempt(() => post("/api/history/delete", { key: of(btn).key })); load(); },
   async again(btn) {
     const e = of(btn);
-    if (e.exists && !(await confirmDialog("Descargar de nuevo", "El archivo actual se conserva con .old al final del nombre.", "Descargar"))) return;
+    if (e.exists && !(await confirmDialog("Descargar de nuevo", "Cuando la descarga termine, reemplaza al archivo actual. Si falla, el actual se queda como está.", "Descargar"))) return;
     if (await attempt(() => post("/api/history/redownload", { key: e.key }))) { toast("Agregado a Descargas"); refreshNow(); }
     load();
   },

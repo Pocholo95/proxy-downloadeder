@@ -463,7 +463,27 @@ def api_rename_file():
         return jsonify({"error": str(e)}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    download_history.moved(STATE_DIR, _abs_path(rel), Path(OUTPUT_DIR, new_rel))
     return jsonify({"ok": True, "path": new_rel, "name": clean_name})
+
+
+def _abs_path(rel):
+    """Path of a file as the downloads record it: under OUTPUT_DIR as given."""
+    return Path(OUTPUT_DIR) / files_api.safe_path(OUTPUT_DIR, rel).relative_to(Path(OUTPUT_DIR).resolve())
+
+
+@app.post("/api/files/redownload")
+def api_redownload_files():
+    data = request.get_json(silent=True) or {}
+    try:
+        paths = [_abs_path(rel) for rel in data.get("paths") or []]
+        paths = [p for p in paths if p.is_file() and p.suffix != ".part"]
+        if not paths:
+            return jsonify({"error": "Elige al menos un archivo"}), 400
+        job, unknown = manager.redownload_files(paths, watcher_manager.folders())
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"job": job.to_dict(), "unknown": unknown}), 201
 
 
 @app.post("/api/files/mkdir")
@@ -501,6 +521,7 @@ def api_move_file():
         return jsonify({"error": str(e)}), 409
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    download_history.moved(STATE_DIR, _abs_path(rel), Path(OUTPUT_DIR, new_rel))
     return jsonify({"ok": True, "path": new_rel, "name": name})
 
 

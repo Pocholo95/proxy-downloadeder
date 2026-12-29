@@ -62,7 +62,7 @@ function fromSite(job) {
     canRetry: ended && job.status !== "done" && (items.some(isFailed) || !items.length || job.unresolved?.length > 0),
     canStart: job.status === "held", hasLog: true,
     confirmItem: one?.status === "needs_confirm" ? 0 : null,
-    link: links.length === 1 ? links[0] : null, folder: relPath(target),
+    link: links.length === 1 && !items.some((it) => it.replace) ? links[0] : null, folder: relPath(target),
     children: items.length > 1 ? items.map((it, i) => ({
       key: String(i), name: it.filename || it.hint_name || it.file_id, total: it.total, done: it.bytes_done,
       speed: it.status === "running" ? it.speed_kb : 0, status: stateOf(it), msg: tries(it) || it.message,

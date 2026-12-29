@@ -179,3 +179,44 @@ def test_jobs_share_one_proxy_list_and_save_together(make_manager, monkeypatch):
     assert len(built) == 1
     wait_for(lambda: m._jobs_file.exists() and [j["status"] for j in json.loads(m._jobs_file.read_text())] == ["done"] * 4)
     assert len(saved) <= 12                      # three saves at most, not one per change
+
+
+def test_corrupt_files_are_replaced_by_link_or_name(make_manager, monkeypatch, bunkr):
+    gone = {"viejo", "perdido"}
+
+    def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
+        if file_id in gone:
+            progress_cb("failed", message="HTTP 404")
+            return False, 404
+        new = jobs.Path(dest, hint)
+        new.write_text(f"bueno {file_id}")
+        progress_cb("done", filename=hint, path=str(new))
+        return True, None
+    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [("f1", "uno.jpg"), ("nuevo", "dos.jpg")])
+    m = make_manager()
+    folder = m.base_output_dir / "album"
+    folder.mkdir()
+    paths = [folder / n for n in ("uno.jpg", "dos.jpg", "tres.jpg", "ajeno.jpg")]
+    for path, file_id in zip(paths, ("f1", "viejo", "perdido", None)):
+        path.write_text("roto")
+        if file_id:
+            jobs.download_history.record(m.state_dir, "bunkr", file_id, path, "bunkr.si:xyz")
+    job, unknown = m.redownload_files(paths)
+    wait_for(finished(job))
+    assert unknown == ["ajeno.jpg"]
+    assert [it["status"] for it in job.items] == ["done", "done", "failed"]
+    assert [p.read_text() for p in paths] == ["bueno f1", "bueno nuevo", "roto", "roto"]
+    assert "Ya no está en el sitio" in job.items[2]["message"]
+    assert len(list(folder.iterdir())) == 4
+    assert jobs.download_history.lookup(m.state_dir, "bunkr", "nuevo") == str(paths[1])
+    assert jobs.download_history.lookup(m.state_dir, "bunkr", "viejo") is None
+
+
+def test_records_follow_moved_and_renamed_files(tmp_path):
+    history = jobs.download_history
+    history.record(tmp_path, "bunkr", "f1", tmp_path / "a" / "uno.jpg")
+    history.moved(tmp_path, tmp_path / "a", tmp_path / "b" / "a")
+    history.moved(tmp_path, tmp_path / "b" / "a" / "uno.jpg", tmp_path / "b" / "a" / "otro.jpg")
+    entry = history.find_file(tmp_path, tmp_path / "b" / "a" / "otro.jpg")
+    assert (entry["file_id"], entry["name"]) == ("f1", "uno.jpg")

@@ -20,7 +20,9 @@ file on disk is untouched, so retrying/resubmitting just resumes it). Jobs that
 were still waiting in the queue are simply queued again.
 """
 import atexit
+import hashlib
 import json
+import os
 import re
 import sys
 import threading
@@ -448,11 +450,14 @@ class JobManager:
         if not entries:
             raise ValueError("entries is required")
         out_dir = Path(output_dir).expanduser() if output_dir else self.base_output_dir
-        job_id = uuid.uuid4().hex[:12]
-        job = Job(job_id, "folder", value.strip(), str(out_dir), proxy_mode, MIN_SPEED_KB)
         for _p, _fid, _fname, dest in entries:
             Path(dest).mkdir(parents=True, exist_ok=True)
-        preset = [self._mk_item(p, fid, fname, dest) for p, fid, fname, dest in entries]
+        preset = [self._mk_item(p, fid, fname, dest, p.extract_folder_id(value)) for p, fid, fname, dest in entries]
+        return self._queue_preset(value, out_dir, preset, proxy_mode)
+
+    def _queue_preset(self, value, out_dir, preset, proxy_mode="auto"):
+        job_id = uuid.uuid4().hex[:12]
+        job = Job(job_id, "folder", value.strip(), str(out_dir), proxy_mode, MIN_SPEED_KB)
         job.items = preset  # persisted, so a restart while queued doesn't lose them
         with self._meta_lock:
             self.jobs[job_id] = job
@@ -463,45 +468,117 @@ class JobManager:
         return job
 
     def redownload_from_history(self, key):
-        """Forces a fresh download of one "Historial" entry, regardless of
-        whether its file still exists -- used by the history view's
-        "Redescargar" button, unlike resolve_item()'s redownload action
-        (which only ever fires when the file is already known-missing).
-
-        A same-named file already on disk is renamed aside to "<name>.old"
-        (numbered if that's also taken) rather than deleted outright: this
-        is a deliberate, possibly mistaken user action from a history list,
-        not a resume/dedupe decision the app is confident about, so losing
-        the old file if the redownload itself fails would be a bad trade
-        for reclaiming a few hundred KB. A stray .part from a prior
-        interrupted attempt is just discarded -- it was never a complete
-        file to protect. The history record is removed before queuing so
-        _mk_item()'s _apply_history() doesn't immediately re-mark the new
-        item as skipped/needs_confirm."""
+        """Forces a fresh download of one "Historial" entry. If its file is
+        still there it's replaced, see redownload_files(). Otherwise the
+        record is removed first, so _apply_history() doesn't ask about it."""
         entry = download_history.get_entry(self.state_dir, key)
         if not entry:
             raise ValueError("No se encontró ese elemento en el historial")
+        path = Path(entry["path"]) if entry.get("path") else None
+        if path and path.is_file():
+            return self.redownload_files([path])[0]
         provider = registry.get(entry["site"])
         if not provider:
             raise ValueError(f"Sitio '{entry['site']}' ya no está disponible")
-
-        path = entry.get("path")
-        dest_dir = Path(path).parent if path else self.base_output_dir
-        hint_name = Path(path).name if path else None
-
-        if path:
-            p = Path(path)
-            Path(str(p) + ".part").unlink(missing_ok=True)
-            if p.exists():
-                backup, i = p.with_name(p.name + ".old"), 1
-                while backup.exists():
-                    backup = p.with_name(f"{p.name}.old{i}")
-                    i += 1
-                p.rename(backup)
-
+        dest_dir = path.parent if path else self.base_output_dir
+        hint_name = path.name if path else None
         download_history.delete(self.state_dir, key)
         return self.create_preset_job(f"Redescarga: {hint_name or entry['file_id']}", str(dest_dir),
                                        [(provider, entry["file_id"], hint_name, dest_dir)])
+
+    # ── replacing files on disk (corrupt ones) ──
+    def redownload_files(self, paths, watched=()):
+        """Downloads files on disk again, each from the link it came from or,
+        if that's gone, from the file with its name in the same remote folder
+        (see _find_by_name). The one on disk is only replaced by a complete
+        download. `watched` is [(local folder, site, folder id), ...].
+        Returns (job, names of the files whose origin is unknown)."""
+        with self._meta_lock:
+            jobs = [j for j in self.jobs.values()]
+        busy = {it["replace"] for j in jobs if j.status not in TERMINAL_STATUSES
+                for it in list(j.items) if it.get("replace") and it["status"] in ("queued", "running")}
+        items, unknown = [], []
+        for path in map(Path, paths):
+            if str(path) in busy:
+                continue
+            entry = download_history.find_file(self.state_dir, path) or {}
+            folders = self._folders_of(path, entry, jobs, watched)
+            site = entry.get("site") or (folders[0][0] if folders else None)
+            provider = registry.get(site) if site else None
+            if not provider:
+                unknown.append(path.name)
+                continue
+            item = self._mk_item(provider, entry.get("file_id") or "", path.name, path.parent, replace=str(path))
+            item["folders"] = [fid for s, fid in folders if s == site]
+            item["names"] = [n for n in (path.name, entry.get("name")) if n]
+            # From scratch: a leftover piece could be the bad part.
+            for leftover in (".part", ".part.aria2"):
+                Path(path.parent, self._new_name(item) + leftover).unlink(missing_ok=True)
+            items.append(item)
+        if not items:
+            raise ValueError("Ya se están descargando de nuevo" if not unknown else
+                             "No se sabe de qué enlace salió. Pega el enlace en Descargas para bajarlo otra vez")
+        label = items[0]["filename"] if len(items) == 1 else f"{len(items)} archivos"
+        return self._queue_preset(f"Descargar de nuevo: {label}", items[0]["dest_dir"], items), unknown
+
+    @staticmethod
+    def _folders_of(path, entry, jobs, watched):
+        """[(site, folder id)] where a file may have come from, best first."""
+        found = [(entry["site"], entry["folder_id"])] if entry.get("folder_id") else []
+        found += [(site, fid) for folder, site, fid in watched if Path(folder) == path.parent]
+        for job in reversed(jobs):
+            if any((it["site"], it["file_id"]) == (entry.get("site"), entry.get("file_id"))
+                   or Path(it["dest_dir"]) == path.parent for it in list(job.items) if not it.get("replace")):
+                for line in job.raw_input.splitlines():
+                    provider = registry.detect(line)
+                    folder_id = provider and provider.extract_folder_id(line)
+                    if folder_id:
+                        found.append((provider.name, folder_id))
+        return list(dict.fromkeys(found))
+
+    @staticmethod
+    def _new_name(item):
+        """Name of the new copy while it downloads. It carries the link, so
+        pieces of two different ones are never joined."""
+        path = Path(item["replace"])
+        mark = hashlib.sha1(f"{item['site']}:{item['file_id']}".encode()).hexdigest()[:6]
+        return sanitize_filename(f"{path.stem[:110]} (nuevo {mark}){path.suffix}")
+
+    def _find_by_name(self, item):
+        """The link of an item didn't work: looks for a file with its name in
+        the folders it may have come from. Points the item at it and returns
+        True, or leaves the reason in its message."""
+        provider, names = item["provider"], {sanitize_filename(n) for n in item["names"]}
+        history, read = download_history.snapshot(self.state_dir), False
+        for folder_id in item["folders"]:
+            console.print(f"  [dim]Buscando por nombre en {folder_id}[/dim]")
+            try:
+                files = provider.resolve_folder(folder_id)
+            except Exception as e:
+                console.print(f"  [yellow]⚠  {type(e).__name__}: {e}[/yellow]")
+                continue
+            read = read or bool(files)
+            if any(fid == item["file_id"] for fid, _ in files):
+                return False  # still there, so it failed for another reason
+            found = []
+            for fid, name in files:
+                other = history.get(download_history.snapshot_key(provider.name, fid))
+                if sanitize_filename(name) in names and not (
+                        other and other != item["replace"] and Path(other).exists()):
+                    found.append(fid)
+            if len(found) == 1:
+                console.print("  [green]✓ Encontrado por nombre con otro enlace[/green]")
+                item["file_id"], item["folder_id"] = found[0], folder_id
+                return True
+            if found:
+                item["message"] = "Hay varios con ese nombre en el sitio. Tu archivo se queda como estaba"
+                return False
+        if read:
+            item["message"] = "Ya no está en el sitio. Tu archivo se queda como estaba"
+        else:
+            reason = item["message"] or "El enlace no funcionó"
+            item["message"] = f"{reason}. No se pudo buscar por nombre. Tu archivo se queda como estaba"
+        return False
 
     def get(self, job_id):
         return self.jobs.get(job_id)
@@ -858,7 +935,8 @@ class JobManager:
                             continue
                         if any((it["site"], it["file_id"]) == (site, item["file_id"]) for _, it in self._active):
                             continue  # same file from another job: wait and it'll be on disk
-                        self._avoid_name_clash(item)
+                        if not item.get("replace"):
+                            self._avoid_name_clash(item)
                         item["status"] = "running"
                         if job.status == "queued":
                             job.status = "running"
@@ -958,8 +1036,9 @@ class JobManager:
             self._wake.set()
 
     def _download_item(self, job, item):
+        replace, new_path = item.get("replace"), None
         # Another job may have just downloaded this same file.
-        saved = download_history.lookup(self.state_dir, item["site"], item["file_id"])
+        saved = None if replace else download_history.lookup(self.state_dir, item["site"], item["file_id"])
         if saved and Path(saved).is_file():
             with job.lock:
                 self._apply_history(item)
@@ -989,7 +1068,10 @@ class JobManager:
             # A link without a known name turned out to be called like another
             # file: give the slot back, and the dispatcher starts it again
             # under another name.
-            nonlocal clash
+            nonlocal clash, new_path
+            if replace:  # what counts is the file it replaces, not the copy
+                info.pop("filename", None)
+                new_path = info.pop("path", None) or new_path
             if info.get("filename") and not item["hint_name"] and not item["filename"]:
                 with self._slots:
                     clash = self._name_taken(item, info["filename"])
@@ -999,20 +1081,33 @@ class JobManager:
                     raise Cancelled()
             progress(status, **info)
 
-        if proxy_pool is not None:
-            ok, code = download_file(provider, item["file_id"], proxy_pool,
-                                      item["dest_dir"], job.speed, item["hint_name"],
-                                      progress_cb=cb, cancel_event=job.cancel_event)
-        elif wants_proxy:
+        def fetch():
+            name = self._new_name(item) if replace else item["hint_name"]
+            if proxy_pool is not None:
+                return download_file(provider, item["file_id"], proxy_pool, item["dest_dir"], job.speed, name,
+                                     progress_cb=cb, cancel_event=job.cancel_event)
+            engine = download_direct if use_aria2 else download_direct_requests
+            return engine(provider, item["file_id"], item["dest_dir"], name,
+                          progress_cb=cb, cancel_event=job.cancel_event)
+
+        if wants_proxy and proxy_pool is None:
             # site/job wanted a proxy but none are available — don't
             # silently fall back to the real IP.
             ok, code = False, None
             with job.lock:
                 item["message"] = "No proxies available"
         else:
-            engine = download_direct if use_aria2 else download_direct_requests
-            ok, code = engine(provider, item["file_id"], item["dest_dir"], item["hint_name"],
-                               progress_cb=cb, cancel_event=job.cancel_event)
+            ok, code = fetch() if item["file_id"] else (False, None)
+            if replace and not ok and code != "cancelled" and self._find_by_name(item):
+                ok, code = fetch()
+        if replace and ok:
+            os.replace(new_path, replace)
+            with job.lock:
+                item["path"], item["message"] = replace, None
+            # The link it had before, if it was found by name.
+            before = download_history.find_file(self.state_dir, replace)
+            if before and before["path"] == replace and before["file_id"] != item["file_id"]:
+                download_history.delete(self.state_dir, before["key"])
 
         with job.lock:
             if code == "cancelled":
@@ -1028,7 +1123,7 @@ class JobManager:
 
         if ok and code != "cancelled":
             if item.get("path"):
-                download_history.record(self.state_dir, item["site"], item["file_id"], item["path"])
+                download_history.record(self.state_dir, item["site"], item["file_id"], item["path"], item.get("folder_id"))
             self._maybe_optimize(job, item)
 
     def _maybe_optimize(self, job, item):
@@ -1073,7 +1168,9 @@ class JobManager:
                     item["path"] = info["path"]
         return cb
 
-    def _mk_item(self, provider, file_id, hint_name, dest_dir):
+    def _mk_item(self, provider, file_id, hint_name, dest_dir, folder_id=None, replace=None):
+        """`folder_id`: the remote folder it's listed in. `replace`: path of
+        the file on disk to download again, see redownload_files()."""
         wants_proxy = provider.use_proxy_by_default
         engine = "requests" if wants_proxy else ("aria2" if _wants_aria2(provider) else "requests")
         item = {
@@ -1093,14 +1190,20 @@ class JobManager:
             "message": None,
             "code": None,
             "path": None,
+            "folder_id": folder_id,
         }
-        self._apply_history(item)
+        if replace:
+            item["replace"] = replace
+        else:
+            self._apply_history(item)
         return item
 
     def _again(self, item, provider):
         """A fresh copy of an item the user asked to download (again). Their
         choice stands: a stale history record doesn't ask them once more."""
-        fresh = self._mk_item(provider, item["file_id"], item.get("hint_name"), item["dest_dir"])
+        fresh = self._mk_item(provider, item["file_id"], item.get("hint_name"), item["dest_dir"],
+                              item.get("folder_id"), item.get("replace"))
+        fresh.update({k: item[k] for k in ("folders", "names") if k in item})
         if fresh["status"] == "needs_confirm":
             fresh["status"] = "queued"
             fresh["message"] = None
@@ -1151,7 +1254,7 @@ class JobManager:
                 job.already_complete = True
             else:
                 job.unresolved.append(link)
-        return [self._mk_item(p, fid, fname, dest) for p, fid, fname, _orig, dest in raw_items]
+        return [self._mk_item(p, fid, fname, dest, folder_id) for p, fid, fname, _orig, dest in raw_items]
 
     def _build_items(self, job):
         out_dir = Path(job.output_dir)

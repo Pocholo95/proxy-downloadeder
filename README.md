@@ -263,6 +263,12 @@ atajos de siempre (flechas, Shift y Ctrl para seleccionar, Enter, F2, Supr,
 Ctrl+A, Ctrl+X, Ctrl+V, Retroceso para subir). Las miniaturas se crean con
 ffmpeg al verlas y se guardan en `state/thumbs/` (hasta 5000).
 
+**Descargar de nuevo** (clic derecho o con archivos seleccionados) sirve para los
+dañados: usa el mismo enlace y, si ya no funciona, busca el mismo nombre en la
+carpeta del sitio de donde salió. El archivo solo se reemplaza cuando la descarga
+nueva termina; si ya no está en el sitio, se queda como estaba. Solo funciona con
+lo bajado de los sitios soportados (no videos de yt-dlp ni torrents).
+
 En Vigiladas, cada carpeta muestra su último hallazgo aunque las revisiones
 siguientes no traigan nada, y al desplegarla, los anteriores con el estado de
 cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los

@@ -3,7 +3,7 @@ import {
   api, attempt, bytes, confirmDialog, crumbs, del, filesHref, html, icon, iconBtn, join, onAct, openDialog, openMenu,
   parentDir, patch, pickFolder, plural, post, previewDialog, promptDialog, toast, when,
 } from "./core.js";
-import { store } from "./tasks.js";
+import { refreshNow, store } from "./tasks.js";
 import { uploadThese } from "./uploads.js";
 
 const root = document.getElementById("view-archivos");
@@ -159,6 +159,7 @@ function draw() {
     ${dirs && pick.length > 1 ? "" : html`<button type="button" class="btn small" data-act="upload">Subir</button>`}
     ${dirs && pick.length > 1 ? "" : html`<button type="button" class="btn small" data-act="rename">Renombrar</button>`}
     <button type="button" class="btn small" data-act="download">Guardar</button>
+    ${dirs || pick.some((e) => e.partial) ? "" : html`<button type="button" class="btn small" data-act="redownload">Descargar de nuevo</button>`}
     <button type="button" class="btn small" data-act="move">Mover</button>
     <button type="button" class="btn small danger" data-act="delete">Borrar</button>
     ${iconBtn("clear", "x", "Quitar selección")}`);
@@ -303,6 +304,18 @@ async function optimize(p) {
   if (await attempt(() => post("/api/files/optimize", { path: p }))) toast("Video optimizado");
   load();
 }
+async function redownload(paths) {
+  const what = paths.length === 1 ? `"${base(paths[0])}"` : plural(paths.length, "archivo", "archivos");
+  if (!(await confirmDialog("Descargar de nuevo", `Vas a bajar ${what} otra vez de su enlace o, si ya no sirve, del archivo con el mismo nombre en su carpeta del sitio. Solo se reemplaza cuando la descarga termina bien.`, "Descargar"))) return;
+  await attempt(async () => {
+    const { unknown } = await post("/api/files/redownload", { paths });
+    if (unknown.length) toast(`Agregado a Descargas, menos ${plural(unknown.length, "archivo", "archivos")} sin enlace conocido: ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? "…" : ""}`, "error");
+    else toast("Agregado a Descargas");
+    selected.clear();
+    draw();
+    refreshNow();
+  });
+}
 function open(e) {
   const p = pathOf(e);
   if (e.is_dir) location.hash = filesHref(p);
@@ -316,6 +329,7 @@ const run = {
   reveal: (list) => { location.hash = filesHref(parentDir(pathOf(list[0]))); },
   download: (list) => list.forEach((e) => save(pathOf(e))),
   upload: (list) => uploadThese({ type: list[0].is_dir ? "folder" : "files", paths: list.map(pathOf) }),
+  redownload: (list) => redownload(list.map(pathOf)),
   optimize: (list) => optimize(pathOf(list[0])),
   cut: (list) => { cut = new Set(list.map(pathOf)); draw(); toast("Abre la carpeta de destino y pega"); },
   move: (list) => movePaths(list.map(pathOf)),
@@ -349,6 +363,7 @@ function itemMenu(x, y) {
     one && found && ["Ver en su carpeta", "", () => run.reveal(list)],
     [one?.is_dir ? "Guardar en este equipo (.zip)" : "Guardar en este equipo", "", () => run.download(list)],
     !partial && (one || !dirs) && ["Subir a un sitio", "", () => run.upload(list)],
+    !partial && !dirs && ["Descargar de nuevo", "", () => run.redownload(list)],
     one?.optimizable && ["Optimizar para verlo mientras carga", "", () => run.optimize(list)],
     null,
     !partial && ["Cortar", "Ctrl+X", () => run.cut(list)],
@@ -514,7 +529,7 @@ onAct(root, {
   more: () => { limit += PAGE; draw(); },
   clear: () => { selected.clear(); draw(); },
   "select-all": selectAll,
-  upload: onSelection("upload"), rename: onSelection("rename"), download: onSelection("download"), move: onSelection("move"), delete: onSelection("delete"),
+  upload: onSelection("upload"), redownload: onSelection("redownload"), rename: onSelection("rename"), download: onSelection("download"), move: onSelection("move"), delete: onSelection("delete"),
 });
 let typing;
 search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => { limit = PAGE; load(); }, 250); });
