@@ -113,13 +113,18 @@ def api_set_site_max_downloads(name):
 
 @app.route("/api/downloads/settings", methods=["GET", "POST"])
 def api_download_settings():
-    """{"max": n}: files downloaded at once, counting every site."""
+    """{"max": n}: files downloaded at once, counting every site.
+    {"speed_kb": n}: speed limit for all downloads together, 0 for none."""
     if request.method == "POST":
+        data = request.get_json(silent=True) or {}
         try:
-            manager.set_max_downloads((request.get_json(silent=True) or {}).get("max"))
+            if "max" in data:
+                manager.set_max_downloads(data["max"])
+            if "speed_kb" in data:
+                manager.set_speed_limit(data["speed_kb"])
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-    return jsonify({"max": manager.max_downloads})
+    return jsonify({"max": manager.max_downloads, "speed_kb": manager.speed_limit_kb})
 
 
 @app.post("/api/sites/<name>/aria2")

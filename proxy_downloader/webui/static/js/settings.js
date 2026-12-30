@@ -7,7 +7,10 @@ root.innerHTML = String(html`
   <div class="page-intro"><h1>Sitios</h1><p class="muted">Cada sitio ya usa lo que mejor le funciona. Cámbialo solo si algo te falla.</p></div>
   <form class="panel max-form"><label class="field"><span>Archivos a la vez, entre todos los sitios</span>
       <input type="number" name="max" min="1" max="20" required></label>
-    <p class="muted">Además, cada sitio tiene su propio máximo. Los videos y los torrents van aparte.</p></form>
+    <p class="muted">Además, cada sitio tiene su propio máximo. Los videos y los torrents van aparte.</p>
+    <label class="field"><span>Velocidad máxima de bajada, en MB/s</span>
+      <input type="number" name="speed" min="0" step="any" placeholder="Sin límite"></label>
+    <p class="muted">Se reparte entre todo lo que esté bajando, también torrents y videos. Se aplica al momento.</p></form>
   <div id="site-list"></div>
   <div class="page-intro"><h1>Torrents</h1><p class="muted">Con esto empiezan los torrents nuevos. En cada uno puedes cambiarlo.</p></div>
   <form class="panel" id="torrent-limits"></form>
@@ -28,7 +31,7 @@ root.innerHTML = String(html`
 const siteEl = document.getElementById("site-list");
 const sourceEl = document.getElementById("source-list");
 const form = root.querySelector(".source-form");
-const maxInput = root.querySelector(".max-form [name=max]");
+const { max: maxInput, speed: speedInput } = root.querySelector(".max-form").elements;
 const limitsForm = document.getElementById("torrent-limits");
 
 function choice(site, kind, value, fallback, on, off) {
@@ -48,8 +51,18 @@ async function loadSites() {
         value="${s.max_downloads ?? ""}" placeholder="Auto (${s.default_max_downloads})" aria-label="Archivos a la vez de ${s.name}"></label></li>`)}</ul>`);
   });
 }
-async function loadMax() { await attempt(async () => { maxInput.value = (await api("/api/downloads/settings")).max; }); }
-maxInput.form.addEventListener("submit", (e) => { e.preventDefault(); maxInput.blur(); });
+async function loadMax() {
+  await attempt(async () => {
+    const saved = await api("/api/downloads/settings");
+    maxInput.value = saved.max;
+    speedInput.value = saved.speed_kb ? +(saved.speed_kb / 1024).toFixed(2) : "";
+  });
+}
+maxInput.form.addEventListener("submit", (e) => { e.preventDefault(); document.activeElement.blur(); });
+speedInput.addEventListener("change", async () => {
+  if (await attempt(() => post("/api/downloads/settings", { speed_kb: Math.round(speedInput.value * 1024) }))) toast("Guardado");
+  loadMax();
+});
 maxInput.addEventListener("change", async () => {
   if (await attempt(() => post("/api/downloads/settings", { max: maxInput.value }))) toast("Guardado");
   loadMax();

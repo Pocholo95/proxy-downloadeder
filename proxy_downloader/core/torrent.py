@@ -11,8 +11,6 @@ proxies this project rotates.
 """
 import hashlib
 import re
-import secrets
-import socket
 import subprocess
 import threading
 import time
@@ -22,7 +20,9 @@ from urllib.parse import unquote_to_bytes
 
 import requests
 
-from .aria2 import ARIA2_BIN, _PROGRESS_RE, _to_bytes
+from . import aria2
+from .aria2 import ARIA2_BIN, _PROGRESS_RE
+from .speed import limiter
 
 MAX_TORRENT_SIZE = 20 * 1024 * 1024
 RPC_START_TIMEOUT = 20
@@ -184,37 +184,8 @@ def fetch_metadata(magnet, work_dir, dht_file, cancel_event, log=lambda line: No
     raise TorrentError(_error(tail))
 
 
-class Rpc:
-    """The JSON-RPC interface of one running aria2 with a single download."""
-
-    def __init__(self):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
-        self.secret = secrets.token_hex(16)
-        self.gid = None
-
-    def args(self):
-        return ["--enable-rpc=true", "--rpc-listen-all=false",
-                f"--rpc-listen-port={self.port}", f"--rpc-secret={self.secret}"]
-
-    def call(self, method, *params):
-        # Not through requests' session defaults: an HTTP_PROXY variable must
-        # not catch this.
-        with requests.Session() as s:
-            s.trust_env = False
-            r = s.post(f"http://127.0.0.1:{self.port}/jsonrpc", timeout=5, json={
-                "jsonrpc": "2.0", "id": "1", "method": f"aria2.{method}", "params": [f"token:{self.secret}", *params]})
-        data = r.json()
-        if "error" in data:
-            raise TorrentError(data["error"].get("message") or "aria2 respondió con un error")
-        return data["result"]
-
-    def status(self):
-        found = self.call("tellActive") or self.call("tellStopped", 0, 1) or self.call("tellWaiting", 0, 1)
-        if found:
-            self.gid = found[0]["gid"]
-        return found[0] if found else None
+class Rpc(aria2.Rpc):
+    error = TorrentError
 
     def set_limits(self, up_kb, down_kb):
         """Speed limits in KB/s, 0 for none. They apply at once."""
@@ -299,6 +270,7 @@ def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=la
     reader.start()
 
     last_answer = time.time()
+    share = limiter.add()
     try:
         while not cancel_event.is_set():
             if proc.poll() is not None:
@@ -316,6 +288,14 @@ def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=la
                 if st["status"] == "complete":
                     return True
                 complete = st.get("seeder") == "true"
+                if complete:
+                    limiter.remove(share)  # sharing takes none of it
+                else:
+                    share.report(int(st["downloadSpeed"]))
+                    try:
+                        rpc.set_share(share.rate)
+                    except (requests.RequestException, ValueError):
+                        pass  # busy: next second
                 stop = on_progress(
                             int(st["completedLength"]), int(st["totalLength"]), int(st["downloadSpeed"]) / 1024,
                             int(st.get("connections") or 0), seeds=int(st.get("numSeeders") or 0),
@@ -329,6 +309,7 @@ def download(torrent_file, dest_dir, dht_file, cancel_event, on_progress, log=la
             cancel_event.wait(1)
         return False
     finally:
+        limiter.remove(share)
         # A plain terminate lets aria2 save its state and say goodbye to
         # trackers; it may take a few seconds to do so.
         proc.terminate()

@@ -295,6 +295,12 @@ su cupo lleno no frena a los demás. Lo de cada sitio se guarda en
 `state/download_settings.json`. Los videos (yt-dlp) y los torrents tienen su
 propia cola.
 
+En **Ajustes** también se pone una velocidad máxima de bajada, en total. Se
+reparte entre todo lo que esté bajando (sitios, extensión, videos y torrents):
+lo que uno no aprovecha queda para los demás. Se aplica al momento, salvo a un
+video que ya estaba bajando sin límite. No alcanza a los streams HLS/DASH de
+la extensión, que baja ffmpeg, ni a las subidas.
+
 El historial de trabajos (con su log) se persiste en `state/jobs.json`, así
 que sobrevive redeploys/restarts del contenedor — cualquier trabajo que haya
 quedado a mitad de camino cuando el proceso se cortó se marca como

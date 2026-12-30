@@ -15,6 +15,7 @@ from ..ui import console
 from ..utils import sanitize_filename, filename_from_header, matches_hash
 from . import aria2
 from .base import FileUnavailable, RateLimited
+from .speed import limiter
 
 
 class DownloadError(Exception):
@@ -173,13 +174,14 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
                 task = bar.add_task(fname[:40], total=total_size, completed=resume_from)
                 try:
                     write_mode = "ab" if resume_from > 0 else "wb"
-                    with open(tmp, write_mode) as f:
+                    with open(tmp, write_mode) as f, limiter.join() as share:
                         for chunk in r.iter_content(chunk_size=262144):
                             if cancel_event is not None and cancel_event.is_set():
                                 raise Cancelled()
                             if chunk:
                                 f.write(chunk)
                                 bytes_dl += len(chunk)
+                                share.used(len(chunk), cancel_event)
                                 bar.advance(task, len(chunk))
 
                                 now = time.time()
@@ -191,7 +193,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
 
                                 if now - last_check_time >= 30 and bytes_dl > resume_from:
                                     speed = ((bytes_dl - last_check_bytes) / 1024) / (now - last_check_time)
-                                    if speed < min_speed_kb:
+                                    if share.too_slow(speed, min_speed_kb):
                                         raise DownloadError("Speed too low")
                                     last_check_time  = now
                                     last_check_bytes = bytes_dl
@@ -431,13 +433,14 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
                     task = bar.add_task(fname[:40], total=total_size, completed=resume_from)
                     try:
                         write_mode = "ab" if resume_from > 0 else "wb"
-                        with open(tmp, write_mode) as f:
+                        with open(tmp, write_mode) as f, limiter.join() as share:
                             for chunk in r.iter_content(chunk_size=262144):
                                 if cancel_event is not None and cancel_event.is_set():
                                     raise Cancelled()
                                 if chunk:
                                     f.write(chunk)
                                     bytes_dl += len(chunk)
+                                    share.used(len(chunk), cancel_event)
                                     bar.advance(task, len(chunk))
 
                                     now = time.time()

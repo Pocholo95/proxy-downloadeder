@@ -23,6 +23,7 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled
 
 from .. import proxy_sources
+from ..core.speed import limiter
 from . import video_optimize
 
 TERMINAL_STATUSES = {"done", "error", "cancelled"}
@@ -334,11 +335,17 @@ class YtdlpManager:
                 return
 
         last_persist = [0.0]
+        share = limiter.add()
+        counted = {}  # bytes of each file already told to the limiter
 
         def progress_hook(d):
+            status, name, done = d.get("status"), d.get("filename"), d.get("downloaded_bytes") or 0
+            if status == "downloading":
+                # Its own downloader waits for this to return.
+                share.used(max(0, done - counted.get(name, done)), job.cancel_event)
+                counted[name] = done
             if job.cancel_event.is_set():
                 raise DownloadCancelled("Cancelado por el usuario")
-            status = d.get("status")
             with job.lock:
                 if status == "downloading":
                     fname = d.get("filename")
@@ -378,7 +385,11 @@ class YtdlpManager:
             ydl_opts["proxy"] = proxy_url
             job._append_log(f"Usando proxy: {proxy_url}")
             job.engine = "yt-dlp"
+        elif limiter.limit:
+            # Through aria2 it would run at a speed fixed at the start.
+            job.engine = "yt-dlp"
         else:
+            limiter.remove(share)  # out of its reach once started
             job.engine = "aria2"
             # aria2c can't hop proxies mid-download, so it's only wired in
             # for the no-proxy path -- same reasoning as core/downloader.py's
@@ -403,6 +414,8 @@ class YtdlpManager:
                 job.finished_at = time.time()
             self._persist()
             return
+        finally:
+            limiter.remove(share)
 
         with job.lock:
             job.title = (info or {}).get("title")

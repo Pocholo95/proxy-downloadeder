@@ -37,6 +37,7 @@ from .. import site_prefs
 from ..cli import _resolve_folder_jobs, _job_uses_proxy, FOLDER_LABEL_RE
 from ..config import MIN_SPEED_KB
 from ..core import PasswordRequired, registry
+from ..core.speed import limiter
 from ..core.downloader import Cancelled, download_file, download_direct, download_direct_requests
 from .. import proxy_sources
 from ..ui import console
@@ -54,6 +55,7 @@ MAX_SAVED_LOG = 300
 SAVE_EVERY = 1
 POOL_IDLE = 600
 MAX_DOWNLOADS = 20
+MIN_LIMIT_KB = 10
 
 
 def _wants_aria2(provider):
@@ -72,6 +74,16 @@ def _clean_max(value):
         number = 0
     if not 1 <= number <= MAX_DOWNLOADS:
         raise ValueError(f"Las descargas a la vez van de 1 a {MAX_DOWNLOADS}")
+    return number
+
+
+def _clean_speed(kb):
+    try:
+        number = int(float(kb or 0))
+    except (TypeError, ValueError, OverflowError):
+        number = -1
+    if number and number < MIN_LIMIT_KB:
+        raise ValueError("La velocidad máxima debe ser de al menos 0.01 MB/s, o vacía para no limitar")
     return number
 
 
@@ -239,7 +251,8 @@ class JobManager:
         self._meta_lock = threading.Lock()
         self._queue = queue.Queue()
         self._settings_file = self.state_dir / "download_settings.json"
-        self.max_downloads = self._load_max_downloads()
+        self.max_downloads, self.speed_limit_kb = self._load_settings()
+        limiter.set_limit(self.speed_limit_kb)
         # Taken before any job.lock, never while holding one.
         self._slots = threading.Lock()
         self._ready = []                # jobs with files left to start
@@ -261,19 +274,30 @@ class JobManager:
         atexit.register(self._save)
 
     # ── simultaneous downloads ──
-    def _load_max_downloads(self):
+    def _load_settings(self):
+        """(files at once, speed limit in KB/s)"""
         try:
-            return _clean_max(json.loads(self._settings_file.read_text())["max_downloads"])
+            saved = json.loads(self._settings_file.read_text())
+            return _clean_max(saved["max_downloads"]), _clean_speed(saved.get("speed_limit_kb"))
         except (OSError, ValueError, KeyError, TypeError):
-            return DEFAULT_MAX_DOWNLOADS
+            return DEFAULT_MAX_DOWNLOADS, 0
+
+    def _save_settings(self):
+        tmp = self._settings_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"max_downloads": self.max_downloads, "speed_limit_kb": self.speed_limit_kb}))
+        tmp.replace(self._settings_file)
 
     def set_max_downloads(self, value):
-        value = _clean_max(value)
-        tmp = self._settings_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"max_downloads": value}))
-        tmp.replace(self._settings_file)
-        self.max_downloads = value
+        self.max_downloads = _clean_max(value)
+        self._save_settings()
         self._wake.set()
+
+    def set_speed_limit(self, kb):
+        """For everything that downloads, torrents and videos included. None
+        or 0 for no limit. Applies at once."""
+        self.speed_limit_kb = _clean_speed(kb)
+        self._save_settings()
+        limiter.set_limit(self.speed_limit_kb)
 
     @staticmethod
     def _site_limit(provider):
