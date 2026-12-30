@@ -14,6 +14,23 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg aria2 \
     && rm -rf /var/lib/apt/lists/*
 
+# vdf-cli: finds duplicate videos (see proxy_downloader/webui/duplicates.py).
+# A separate AGPL-3.0 program, used as published:
+# https://github.com/0x90d/videoduplicatefinder. To update it, change the
+# version and both checksums (the "digest" of each file in the release).
+ARG VDF_VERSION=4.2.1
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha=96350f1979c0c5c67b38dca4112aee842849356690e1128745817abb8749a29b ;; \
+      arm64) arch=arm64; sha=1c630340ac517a3f1bfe662c424ee60fae8e096c541bc7a308228b640d40d206 ;; \
+      *) echo "vdf-cli has no build for this CPU: duplicate search disabled"; exit 0 ;; \
+    esac; \
+    python -c "import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])" \
+      "https://github.com/0x90d/videoduplicatefinder/releases/download/v${VDF_VERSION}/CLI-linux-${arch}.tar.gz" /tmp/vdf.tar.gz; \
+    echo "$sha  /tmp/vdf.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/vdf.tar.gz -C /usr/local/bin --strip-components=1 outputCLI/vdf-cli; \
+    rm /tmp/vdf.tar.gz
+
 COPY requirements.txt requirements-webui.txt ./
 RUN pip install --no-cache-dir -r requirements-webui.txt
 
