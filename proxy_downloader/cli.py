@@ -124,7 +124,10 @@ def _resolve_folder_jobs(provider, folder_id, output_dir):
     jobs = []
     skipped = recovered = 0
     to_check = [fid for fid, fname in folder_files if (sub_dir / sanitize_filename(fname)).exists()]
-    size_cache = {}
+    info = provider.folder_info(folder_id)
+    listed = info[1] if info else {}
+    size_cache = {fid: listed[fname] for fid, fname in folder_files if listed.get(fname)}
+    to_check = [fid for fid in to_check if fid not in size_cache]
     if to_check:
         with console.status(f"[dim]Checking {len(to_check)} existing file(s)...[/dim]"):
             with ThreadPoolExecutor(max_workers=min(MAX_CHECK_THREADS, len(to_check))) as ex:

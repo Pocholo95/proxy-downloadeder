@@ -7,6 +7,7 @@ docstring for why that's safe/cheap). File/folder metadata (size, sha256) comes
 from Mediafire's public JSON API, which works anonymously for public files —
 no session_token/login needed.
 """
+import base64
 import re
 
 import requests
@@ -16,7 +17,8 @@ from ..core.base import SiteProvider, FileUnavailable
 from ..core.registry import register
 from ..ui import console
 
-FILE_URL_RE   = re.compile(r'mediafire\.com/file/(?P<id>[a-zA-Z0-9]+)', re.I)
+# /file/<key>, or the old /?<key>
+FILE_URL_RE   = re.compile(r'mediafire\.com/(?:file(?:_premium)?/|\?)(?P<id>[a-zA-Z0-9]+)(?![\w=&])', re.I)
 FOLDER_URL_RE = re.compile(r'mediafire\.com/folder/(?P<id>[a-zA-Z0-9]+)', re.I)
 
 API_BASE = "https://www.mediafire.com/api/1.5"
@@ -26,6 +28,8 @@ API_BASE = "https://www.mediafire.com/api/1.5"
 # out of that, rather than assuming attribute order.
 DOWNLOAD_BTN_RE = re.compile(r'<a\s[^>]*id="downloadButton"[^>]*>', re.I | re.S)
 HREF_RE         = re.compile(r'href="([^"]+)"', re.I)
+# Some pages leave href empty of any link and carry it here, in base64.
+SCRAMBLED_RE    = re.compile(r'data-scrambled-url="([^"]+)"', re.I)
 
 # Mediafire's "hash" field is SHA-256 for modern files but MD5 for very old
 # ones (per their docs) — we only ever compute SHA-256 locally, so an MD5
@@ -61,28 +65,42 @@ class MediafireProvider(SiteProvider):
         return m.group("id") if m else None
 
     def resolve_folder(self, folder_id):
-        files = []
-        chunk = 1
         try:
-            while True:
-                r = requests.get(f"{API_BASE}/folder/get_content.php", params={
-                    "folder_key": folder_id, "content_type": "files",
-                    "chunk": chunk, "response_format": "json",
-                }, timeout=TIMEOUT)
-                r.raise_for_status()
-                resp = r.json().get("response", {})
-                if resp.get("result") != "Success":
-                    console.print(f"[red]✗ Mediafire folder {folder_id}: {resp.get('message', 'error')}[/red]")
-                    break
-                content = resp.get("folder_content", {})
-                for f in content.get("files", []):
-                    files.append((f["quickkey"], f.get("filename", f["quickkey"])))
-                    self._info_cache[f["quickkey"]] = f
-                if content.get("more_chunks") != "yes":
-                    break
-                chunk += 1
+            name = self._api("folder/get_info.php", folder_key=folder_id)["folder_info"]["name"]
+            files = self._walk(folder_id, "")
         except Exception as e:
+            # Nothing rather than half of it: it would pass for the whole folder.
             console.print(f"[red]✗ Error resolving Mediafire folder {folder_id}: {e}[/red]")
+            return []
+        return self._listed(folder_id, name, files)
+
+    @staticmethod
+    def _api(path, **params):
+        r = requests.get(f"{API_BASE}/{path}", params={**params, "response_format": "json"}, timeout=TIMEOUT)
+        resp = r.json().get("response", {})  # its errors come as JSON too, with the reason
+        if resp.get("result") != "Success":
+            raise FileUnavailable(resp.get("message") or f"HTTP {r.status_code}")
+        return resp
+
+    def _content(self, folder_id, kind):
+        chunk = 1
+        while True:
+            content = self._api("folder/get_content.php", folder_key=folder_id,
+                                content_type=kind, chunk=chunk)["folder_content"]
+            yield from content.get(kind) or []
+            if content.get("more_chunks") != "yes":
+                return
+            chunk += 1
+
+    def _walk(self, folder_id, prefix):
+        """[(quickkey, name, size)] of a folder with its subfolders, whose
+        name goes in front of the files' like on Gofile."""
+        files = []
+        for f in self._content(folder_id, "files"):
+            self._info_cache[f["quickkey"]] = f
+            files.append((f["quickkey"], prefix + f.get("filename", f["quickkey"]), int(f.get("size") or 0) or None))
+        for sub in self._content(folder_id, "folders"):
+            files += self._walk(sub["folderkey"], f"{prefix}{sub['name']} - ")
         return files
 
     def _get_info(self, file_id):
@@ -101,7 +119,8 @@ class MediafireProvider(SiteProvider):
                 info = resp.get("file_info")
         except Exception:
             pass
-        self._info_cache[file_id] = info
+        if info:
+            self._info_cache[file_id] = info
         return info
 
     def download_url(self, file_id, proxies=None):
@@ -115,11 +134,14 @@ class MediafireProvider(SiteProvider):
             raise FileUnavailable(f"{file_id} ya no está disponible en Mediafire (eliminado o privado)")
 
         m = DOWNLOAD_BTN_RE.search(r.text)
+        scrambled = SCRAMBLED_RE.search(m.group(0)) if m else None
+        if scrambled:
+            return base64.b64decode(scrambled.group(1)).decode()
         href = HREF_RE.search(m.group(0)) if m else None
         # No button found but not a confirmed "gone" page either — could be a
         # transient anti-bot/interstitial page on this particular proxy's IP.
         # Return None: the engine treats that as retryable with a new proxy.
-        return href.group(1) if href else None
+        return href.group(1) if href and href.group(1).startswith("http") else None
 
     def file_url(self, file_id):
         return f"https://www.mediafire.com/file/{file_id}/file"

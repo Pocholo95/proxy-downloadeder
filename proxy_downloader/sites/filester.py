@@ -13,11 +13,12 @@ out a link on the same CDN host but shaped differently
 (`fsc1.cdn.cr/v2/<file>?token=...&download=true`) that is **not** behind
 DataDome at all — verified live end-to-end against a real uploaded file
 (HEAD, plain GET, and a Range GET all returned real bytes with no
-challenge). Folder listing (`/f/<slug>`, paginated) is adapted from the
-same reference repo's regex but could only be checked structurally here —
-verifying it against a real multi-file folder would need a paid/registered
-filester account, which we don't have. Flag it if a real folder misbehaves.
+challenge).
+
+A folder (`/f/<slug>`) lists 24 files per page and repeats its subfolders on
+every page. Checked against real public folders, with and without subfolders.
 """
+import html
 import re
 from urllib.parse import quote
 
@@ -31,24 +32,25 @@ from ..ui import console
 API_V2 = "https://filester.me/v2/api/public/download"
 USER_AGENT = "Mozilla/5.0"
 
-FILE_URL_RE   = re.compile(r'filester\.(?:me|gg)/d/([A-Za-z0-9]+)', re.I)
-FOLDER_URL_RE = re.compile(r'filester\.(?:me|gg)/f/([A-Za-z0-9]+)', re.I)
+FILE_URL_RE   = re.compile(r'filester\.(?:me|gg|si)/d/([A-Za-z0-9]+)', re.I)
+FOLDER_URL_RE = re.compile(r'filester\.(?:me|gg|si)/f/([A-Za-z0-9]+)', re.I)
 
 # A folder page lists each file as an element carrying data-name/data-size
 # plus either a click handler or an inline redirect exposing the file's own
-# /d/<slug> — matched loosely since we don't have a live page to pin the
-# exact current markup against.
+# /d/<slug>.
 FILE_ITEM_RE = re.compile(
     r'data-name="(?P<name>[^"]+)"[^>]*data-size="(?P<size>\d+)".*?'
     r"(?:window\.location\.href='/d/(?P<slug1>[^']+)'|downloadFile\('(?P<slug2>[^']+)'\))",
     re.S,
 )
-NEXT_PAGE_RE = re.compile(r'\?page=(\d+)"[^>]*class="page-link"')
+PAGE_LINK_RE = re.compile(r'\?page=(\d+)"[^>]*class="page-link"')
+SUBFOLDER_RE = re.compile(r'href="/f/([A-Za-z0-9]+)"[^>]*class="subfolder-item"')
+TITLE_RE     = re.compile(r'property="og:title" content="([^"]*)"')
 
 
 class FilesterProvider(SiteProvider):
     name    = "filester"
-    domains = ["filester.me", "filester.gg"]
+    domains = ["filester.me", "filester.gg", "filester.si"]
 
     # No confirmed evidence either way for per-IP throttling on the v2 CDN
     # path — erring toward proxy-on like the other guest/free-tier cloud
@@ -73,27 +75,40 @@ class FilesterProvider(SiteProvider):
         return m.group(1) if m else None
 
     def resolve_folder(self, folder_id):
-        items = []
         try:
-            base = f"https://filester.me/f/{folder_id}"
-            url, seen, page = base, set(), 1
-            while url not in seen:
-                seen.add(url)
-                r = requests.get(url, headers=self.request_headers(folder_id), timeout=TIMEOUT)
-                r.raise_for_status()
-                html = r.text
-                for m in FILE_ITEM_RE.finditer(html):
-                    slug = m.group("slug1") or m.group("slug2")
-                    if slug:
-                        items.append((slug, m.group("name")))
-                next_m = NEXT_PAGE_RE.search(html)
-                if not next_m:
-                    break
-                page += 1
-                url = f"{base}?page={page}"
+            title, files = self._list(folder_id, None, {folder_id})
         except Exception as e:
+            # Nothing rather than half of it: it would pass for the whole folder.
             console.print(f"[red]✗ Error resolving Filester folder {folder_id}: {e}[/red]")
-        return items
+            return []
+        return self._listed(folder_id, title, files)
+
+    def _list(self, folder_id, prefix, seen):
+        """(title, [(slug, name, size)]) of a folder with its subfolders,
+        whose name goes in front of the files' like on Gofile."""
+        files, subfolders, title, page = [], [], "", 1
+        while True:
+            r = requests.get(f"https://filester.me/f/{folder_id}", params={"page": page} if page > 1 else None,
+                             headers=self.request_headers(folder_id), timeout=TIMEOUT)
+            r.raise_for_status()
+            if page == 1:
+                m = TITLE_RE.search(r.text)
+                title = html.unescape(m.group(1)).strip() if m else ""
+                subfolders = SUBFOLDER_RE.findall(r.text)
+                here = "" if prefix is None else f"{prefix} - {title}" if prefix else title
+            for m in FILE_ITEM_RE.finditer(r.text):
+                name = html.unescape(m.group("name"))
+                files.append((m.group("slug1") or m.group("slug2"),
+                              f"{here} - {name}" if here else name, int(m.group("size"))))
+            # Every page also links back to the previous one.
+            if not any(int(n) > page for n in PAGE_LINK_RE.findall(r.text)):
+                break
+            page += 1
+        for sub in subfolders:
+            if sub not in seen:
+                seen.add(sub)
+                files += self._list(sub, here, seen)[1]
+        return title, files
 
     def download_url(self, file_id, proxies=None):
         r = requests.post(API_V2, json={"file_slug": file_id},

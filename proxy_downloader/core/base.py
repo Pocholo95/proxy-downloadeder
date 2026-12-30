@@ -92,9 +92,19 @@ class SiteProvider(ABC):
     def folder_info(self, folder_id):
         """(name, {filename: size}) of a folder resolve_folder() just listed,
         to name its subfolder. A name of "" means it has none and its files
-        go straight to the output folder. None: the site doesn't tell, so the
-        subfolder is named after the id."""
-        return None
+        go straight to the output folder. A size of None isn't known. None:
+        the site doesn't tell, so the subfolder is named after the id."""
+        return self.__dict__.get("_folders", {}).get(folder_id)
+
+    def _listed(self, folder_id, name, files):
+        """Keeps what folder_info() answers and returns the list for
+        resolve_folder(). `files`: [(file_id, filename, size), ...]."""
+        sizes = {}
+        for _fid, fname, size in files:
+            # Two files with one name: the name alone doesn't tell the size.
+            sizes[fname] = None if fname in sizes else size
+        self.__dict__.setdefault("_folders", {})[folder_id] = (name, sizes)
+        return [(fid, fname) for fid, fname, _size in files]
 
     @abstractmethod
     def download_url(self, file_id, proxies=None):

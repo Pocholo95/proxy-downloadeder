@@ -47,7 +47,7 @@ def folder_dir(provider, folder_id, base):
 
     def free(path):
         files = ((path / sanitize_filename(f), size) for f, size in sizes.items())
-        return all(is_same_file(f, size) for f, size in files if f.exists())
+        return all(size is None or is_same_file(f, size) for f, size in files if f.exists())
 
     if not name:
         return base if free(base) else by_id
