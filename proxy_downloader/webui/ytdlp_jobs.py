@@ -140,7 +140,8 @@ def _collect_downloaded_paths(info):
 
 
 class YtdlpManager:
-    def __init__(self, base_output_dir, state_dir):
+    def __init__(self, base_output_dir, state_dir, running=None):
+        """`running`: an Event; while it's clear no video is started."""
         self.base_output_dir = Path(base_output_dir)
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -150,6 +151,7 @@ class YtdlpManager:
         self.order = []
         self._meta_lock = threading.Lock()
         self._queue = queue.Queue()
+        self._running = running
 
         self._load_persisted()
         self._worker = threading.Thread(target=self._worker_loop, daemon=True, name="ytdlp-worker")
@@ -168,10 +170,14 @@ class YtdlpManager:
                 job = YtdlpJob.from_dict(jd)
             except Exception:
                 continue
-            if job.status in INFLIGHT_STATUSES:
-                job.status = "error"
-                job.error = "Interrumpido (el servidor se reinició)"
+            if job.status == "cancelling":
+                job.status = "cancelled"
                 job.finished_at = job.finished_at or time.time()
+            elif job.status in INFLIGHT_STATUSES:
+                # Goes on from the partial file it left.
+                job.status = "queued"
+                job.speed_kb = 0
+                self._queue.put(job.id)
             self.jobs[job.id] = job
             self.order.append(job.id)
 
@@ -289,6 +295,8 @@ class YtdlpManager:
     def _worker_loop(self):
         while True:
             job_id = self._queue.get()
+            if self._running:
+                self._running.wait()
             job = self.jobs.get(job_id)
             if not job:
                 continue

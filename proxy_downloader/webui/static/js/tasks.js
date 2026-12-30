@@ -173,10 +173,16 @@ function fromUploads(jobs) {
 
 // ── Store ────────────────────────────────────────────────────────────
 
-export const store = { downloads: [], uploads: [], ready: false };
+export const store = { downloads: [], uploads: [], paused: false, ready: false };
 const listeners = new Set();
 export const onTasks = (fn) => listeners.add(fn);
 export const groupOf = (t) => GROUP_OF[t.status] || "active";
+
+// Files that turning the server off now would cut short. Torrents don't
+// count: they may take days, and go on by themselves.
+const CUT = ["connecting", "running", "downloading", "optimizing", "cancelling", "uploading"];
+export const filesInHand = () => [...store.downloads, ...store.uploads].filter((t) => t.engine !== "torrent")
+  .reduce((n, t) => n + (t.children && t.status !== "cancelling" ? t.children : [t]).filter((c) => CUT.includes(c.status)).length, 0);
 
 let timer = null;
 let inFlight = null;
@@ -201,11 +207,12 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 async function poll() {
   const offline = document.getElementById("offline");
   try {
-    const [site, video, ext, bt, up] = await Promise.all(
-      ["/api/jobs", "/api/ytdlp/jobs", "/api/extension/jobs", "/api/torrents/jobs", "/api/uploads/jobs"].map((u) => api(u)));
+    const [site, video, ext, bt, up, queue] = await Promise.all(
+      ["/api/jobs", "/api/ytdlp/jobs", "/api/extension/jobs", "/api/torrents/jobs", "/api/uploads/jobs", "/api/downloads/settings"].map((u) => api(u)));
     const newest = (a, b) => b.created - a.created;
     store.downloads = [...site.map(fromSite), ...video.map(fromVideo), ...ext.map(fromExtension), ...bt.map(fromTorrent)].sort(newest);
     store.uploads = fromUploads(up).sort(newest);
+    store.paused = queue.paused;
     store.ready = true;
     offline.hidden = true;
   } catch {

@@ -319,10 +319,14 @@ video que ya estaba bajando sin límite. No alcanza a los streams HLS/DASH de
 la extensión, que baja ffmpeg, ni a las subidas.
 
 El historial de trabajos (con su log) se persiste en `state/jobs.json`, así
-que sobrevive redeploys/restarts del contenedor — cualquier trabajo que haya
-quedado a mitad de camino cuando el proceso se cortó se marca como
-"interrumpido" al reiniciar, sin re-lanzarlo solo; los que seguían en cola
-continúan. Desde cada trabajo podés:
+que sobrevive redeploys/restarts del contenedor — los trabajos en
+cola y los que se cortaron a la mitad continúan solos (desde su `.part`), igual
+que los videos. Lo de la extensión y las subidas sí queda como "interrumpido".
+
+Para apagar sin cortar nada, **Pausar cola** en Descargas termina los archivos
+que están bajando y no empieza ninguno más (tampoco videos ni torrents) hasta
+darle a **Continuar**, aunque se reinicie. Los torrents que ya estaban activos
+siguen. Desde cada trabajo podés:
 **cancelar** uno que está corriendo (deja el `.part` en disco, listo para
 resumir), **reintentar** solo los archivos que fallaron/se cancelaron (arranca
 desde donde quedó el `.part`, no de cero), y **borrarlo** del historial una

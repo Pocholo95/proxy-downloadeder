@@ -1,6 +1,6 @@
 // Descargas: paste box on top, task list below.
 import { api, attempt, html, icon, onAct, patch, pickFolder, plural, post, toast } from "./core.js";
-import { refreshNow, store, taskList } from "./tasks.js";
+import { filesInHand, groupOf, refreshNow, store, taskList } from "./tasks.js";
 import { reviewTorrents } from "./torrents.js";
 
 const root = document.getElementById("view-descargas");
@@ -35,6 +35,7 @@ root.innerHTML = String(html`
       <p class="muted hint">Para repartir en subcarpetas, escribe una línea <code>folder: nombre</code> antes de los enlaces.</p>
     </div>
   </form>
+  <div id="queue"></div>
   <div class="list-tools" id="tools" hidden><input type="search" id="search" placeholder="Buscar por nombre o sitio" aria-label="Buscar tareas"></div>
   <div id="download-tasks"></div>`);
 
@@ -209,10 +210,26 @@ form.addEventListener("submit", async (e) => {
   refreshNow();
 });
 
+function drawQueue() {
+  const left = filesInHand();
+  const busy = store.downloads.some((t) => ["active", "queued"].includes(groupOf(t)));
+  patch($("queue"), store.paused ? html`<div class="queue-note" role="status">${icon("pause")}
+      <p><b>Cola en pausa.</b> ${left ? `${left === 1 ? "Falta 1 archivo" : `Faltan ${left} archivos`} por terminar; no empieza ninguno más.` : "No queda nada a medias: ya puedes apagar el servidor."}</p>
+      <button type="button" class="btn small" data-act="resume">${icon("play")}Continuar</button></div>`
+    : busy ? html`<div class="queue-acts"><button type="button" class="btn small quiet" data-act="pause" title="Termina lo que está bajando y no empieza nada más">${icon("pause")}Pausar cola</button></div>` : html``);
+}
+const setPaused = (paused) => async (btn) => {
+  btn.disabled = true;
+  await attempt(() => post("/api/downloads/settings", { paused }));
+  btn.disabled = false;
+  refreshNow();
+};
+onAct($("queue"), { pause: setPaused(true), resume: setPaused(false) });
+
 $("search").addEventListener("input", (e) => list.search(e.target.value));
 
 export default {
   title: "Descargas",
-  show() { list.draw(); },
-  update() { $("tools").hidden = store.downloads.length < 8 && !$("search").value; },
+  show() { list.draw(); drawQueue(); },
+  update() { drawQueue(); $("tools").hidden = store.downloads.length < 8 && !$("search").value; },
 };

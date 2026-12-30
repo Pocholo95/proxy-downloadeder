@@ -251,7 +251,12 @@ class JobManager:
         self._meta_lock = threading.Lock()
         self._queue = queue.Queue()
         self._settings_file = self.state_dir / "download_settings.json"
-        self.max_downloads, self.speed_limit_kb = self._load_settings()
+        self.max_downloads, self.speed_limit_kb, paused = self._load_settings()
+        # Set while the queue may start things; the video and torrent queues
+        # wait on it too.
+        self.running = threading.Event()
+        if not paused:
+            self.running.set()
         limiter.set_limit(self.speed_limit_kb)
         # Taken before any job.lock, never while holding one.
         self._slots = threading.Lock()
@@ -275,16 +280,17 @@ class JobManager:
 
     # ── simultaneous downloads ──
     def _load_settings(self):
-        """(files at once, speed limit in KB/s)"""
+        """(files at once, speed limit in KB/s, whether the queue is paused)"""
         try:
             saved = json.loads(self._settings_file.read_text())
-            return _clean_max(saved["max_downloads"]), _clean_speed(saved.get("speed_limit_kb"))
+            return _clean_max(saved["max_downloads"]), _clean_speed(saved.get("speed_limit_kb")), saved.get("paused") is True
         except (OSError, ValueError, KeyError, TypeError):
-            return DEFAULT_MAX_DOWNLOADS, 0
+            return DEFAULT_MAX_DOWNLOADS, 0, False
 
     def _save_settings(self):
         tmp = self._settings_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"max_downloads": self.max_downloads, "speed_limit_kb": self.speed_limit_kb}))
+        tmp.write_text(json.dumps({"max_downloads": self.max_downloads, "speed_limit_kb": self.speed_limit_kb,
+                                   "paused": self.paused}))
         tmp.replace(self._settings_file)
 
     def set_max_downloads(self, value):
@@ -298,6 +304,21 @@ class JobManager:
         self.speed_limit_kb = _clean_speed(kb)
         self._save_settings()
         limiter.set_limit(self.speed_limit_kb)
+
+    @property
+    def paused(self):
+        return not self.running.is_set()
+
+    def set_paused(self, paused):
+        """What is downloading goes on; nothing else starts until it's
+        resumed, not even after a restart."""
+        with self._slots:  # not in the middle of starting files
+            if paused:
+                self.running.clear()
+            else:
+                self.running.set()
+        self._save_settings()
+        self._wake.set()
 
     @staticmethod
     def _site_limit(provider):
@@ -381,22 +402,25 @@ class JobManager:
                 # "queued" -- never failed, so nothing in the UI could
                 # retry them. Repair those into proper failed items.
                 _fail_stranded_items(job)
-            if job.status == "queued":
-                # Never started: put it back in the queue instead of failing
-                # it. Items are only there for a retry/preset job; anything
-                # else gets resolved from its link as usual.
+            for it in job.items:
+                if it.get("phase") == "optimizing":
+                    it["phase"] = "done"
+            if job.status in INFLIGHT_STATUSES and job.status != "cancelling":
+                # Back to the queue. The files that were downloading go on
+                # from their .part. Without items, the link is read again.
+                job.status = "queued"
+                for it in job.items:
+                    if it.get("status") == "running":
+                        it.update(status="queued", phase=None, speed_kb=0, message=None)
                 if job.items:
                     self._preset_items[job.id] = job.items
                 self._queue.put(job.id)
-            elif job.status in INFLIGHT_STATUSES:
-                msg = "Interrumpido (el servidor se reinició)"
-                job.status = "error"
-                job.error = f"{job.error}; {msg}" if job.error else msg
+            elif job.status == "cancelling":
+                job.status = "cancelled"
                 job.finished_at = job.finished_at or time.time()
                 for it in job.items:
                     if it.get("status") in ("queued", "running"):
-                        it["status"] = "failed"
-                        it["message"] = it.get("message") or "Interrumpido"
+                        it["status"] = "cancelled"
             self.jobs[job.id] = job
             self.order.append(job.id)
 
@@ -941,6 +965,8 @@ class JobManager:
                         self._finish(job)
                         self._ready.remove(job)
                         changed = True
+                        continue
+                    if self.paused:
                         continue
                     # Direct files first (stable sort), so they don't wait for
                     # the proxies another file of the same job needs.

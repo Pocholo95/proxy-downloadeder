@@ -42,8 +42,8 @@ app = Flask(__name__)
 files_api.fix_saved_dirs(OUTPUT_DIR, STATE_DIR)
 manager = JobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 upload_manager = UploadManager(state_dir=STATE_DIR, tmp_dir=UPLOAD_TMP_DIR)
-ytdlp_manager = YtdlpManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
-torrent_manager = TorrentManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
+ytdlp_manager = YtdlpManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR, running=manager.running)
+torrent_manager = TorrentManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR, running=manager.running)
 extension_manager = ExtensionJobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 watcher_manager = WatcherManager(state_dir=STATE_DIR, job_manager=manager)
 
@@ -125,7 +125,8 @@ def api_set_site_max_downloads(name):
 @app.route("/api/downloads/settings", methods=["GET", "POST"])
 def api_download_settings():
     """{"max": n}: files downloaded at once, counting every site.
-    {"speed_kb": n}: speed limit for all downloads together, 0 for none."""
+    {"speed_kb": n}: speed limit for all downloads together, 0 for none.
+    {"paused": bool}: whether the queue stops starting downloads."""
     if request.method == "POST":
         data = request.get_json(silent=True) or {}
         try:
@@ -133,9 +134,11 @@ def api_download_settings():
                 manager.set_max_downloads(data["max"])
             if "speed_kb" in data:
                 manager.set_speed_limit(data["speed_kb"])
+            if "paused" in data:
+                manager.set_paused(data["paused"] is True)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
-    return jsonify({"max": manager.max_downloads, "speed_kb": manager.speed_limit_kb})
+    return jsonify({"max": manager.max_downloads, "speed_kb": manager.speed_limit_kb, "paused": manager.paused})
 
 
 @app.post("/api/sites/<name>/aria2")

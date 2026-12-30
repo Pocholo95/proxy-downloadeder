@@ -220,3 +220,27 @@ def test_records_follow_moved_and_renamed_files(tmp_path):
     history.moved(tmp_path, tmp_path / "b" / "a" / "uno.jpg", tmp_path / "b" / "a" / "otro.jpg")
     entry = history.find_file(tmp_path, tmp_path / "b" / "a" / "otro.jpg")
     assert (entry["file_id"], entry["name"]) == ("f1", "uno.jpg")
+
+
+def test_a_paused_queue_starts_nothing_until_resumed(make_manager, downloads):
+    m = make_manager()
+    m.set_paused(True)
+    job = m.create_job("auto", FILE)
+    wait_for(lambda: job.ready)
+    after = make_manager()  # still paused after a restart
+    assert after.paused and downloads == []
+    m.set_paused(False)
+    wait_for(finished(job))
+    assert downloads == [FILE]
+
+
+def test_a_download_cut_by_a_restart_goes_on(make_manager, tmp_path, bunkr, downloads):
+    m = make_manager()
+    cut = jobs.Job("c1", "folder", ALBUM, str(tmp_path / "dl"), "auto", 100)
+    cut.status = "running"
+    cut.items = [m._mk_item(bunkr, f, f"{f}.jpg", tmp_path / "dl") for f in ("listo", "medias", "falta")]
+    cut.items[0]["status"], cut.items[1]["status"] = "done", "running"
+    (tmp_path / "state" / "jobs.json").write_text(json.dumps([cut.to_persist_dict()]))
+    job = make_manager().get("c1")
+    wait_for(finished(job))
+    assert job.status == "done" and sorted(downloads) == ["falta", "medias"]

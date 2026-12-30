@@ -148,7 +148,8 @@ class TorrentJob:
 
 
 class TorrentManager:
-    def __init__(self, base_output_dir, state_dir):
+    def __init__(self, base_output_dir, state_dir, running=None):
+        """`running`: an Event; while it's clear no torrent is started."""
         self.base_output_dir = Path(base_output_dir)
         self.dir = Path(state_dir) / "torrents"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +164,7 @@ class TorrentManager:
         self._lock = threading.RLock()
         self._queue = queue.Queue()
         self._lookups = queue.Queue()   # jobs on hold: metadata only
+        self._running = running
         self._load()
         for i in range(WORKERS):
             self._add_worker(self._queue)
@@ -430,7 +432,10 @@ class TorrentManager:
 
     def _worker(self, jobs):
         while True:
-            job = self.jobs.get(jobs.get())
+            job_id = jobs.get()
+            if self._running and jobs is self._queue:
+                self._running.wait()
+            job = self.jobs.get(job_id)
             if not job:
                 continue
             with job.lock:

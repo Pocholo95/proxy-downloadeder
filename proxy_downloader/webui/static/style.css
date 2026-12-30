@@ -111,6 +111,11 @@ input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(-
 .page-head { justify-content: space-between; }
 .list-tools { margin-top: 20px; justify-content: space-between; }
 .list-tools input { max-width: 340px; }
+.queue-acts { display: flex; justify-content: flex-end; margin-top: 12px; }
+.queue-note { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: var(--r-s); background: var(--surface); }
+.queue-note p { flex: 1; min-width: 0; margin: 0; }
+.queue-note > .i { flex: none; color: var(--warn); }
+.queue-note .btn { flex: none; }
 .empty { padding: 56px 16px; text-align: center; color: var(--muted); }
 
 /* Task list */
