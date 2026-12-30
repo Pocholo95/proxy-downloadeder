@@ -153,6 +153,7 @@ const PATHS = {
   link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
   edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z", move: "M5 12h14M13 6l6 6-6 6",
   chevron: "M9 6l6 6-6 6", plus: "M12 5v14M5 12h14", bolt: "M13 2 4 14h7l-1 8 9-12h-7z",
+  copies: "M9 9h11v11H9zM5 15H4V4h11v1",
   file: "M14 3v5h5M6 3h8l5 5v13H6z", video: "M3 6h12v12H3zM15 10l6-3v10l-6-3",
   audio: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   image: "M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5M15.5 9.5h.01", check: "M5 12l5 5L20 7", pause: "M8 5v14M16 5v14",

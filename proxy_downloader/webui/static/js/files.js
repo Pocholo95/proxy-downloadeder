@@ -3,6 +3,7 @@ import {
   api, attempt, bytes, confirmDialog, crumbs, del, filesHref, html, icon, iconBtn, join, onAct, openDialog, openMenu,
   parentDir, patch, pickFolder, plural, post, previewDialog, promptDialog, toast, when,
 } from "./core.js";
+import { openDuplicates } from "./duplicates.js";
 import { refreshNow, store } from "./tasks.js";
 import { uploadThese } from "./uploads.js";
 
@@ -131,6 +132,7 @@ function draw() {
   patch($("fx-tools"), html`
     ${cut.size ? html`<button type="button" class="btn small primary" data-act="paste">Pegar ${cut.size}</button>` : ""}
     <button type="button" class="btn small" data-act="mkdir">${icon("plus")}Nueva carpeta</button>
+    <button type="button" class="btn small" data-act="duplicates">${icon("copies")}Buscar duplicados</button>
     <button type="button" class="btn small" data-act="sort-menu">${icon("sort")}${SORTS[sort.key]}</button>
     <button type="button" class="icon-btn" data-act="view" title="${view === "grid" ? "Ver como lista" : "Ver como cuadrícula"}" aria-label="${view === "grid" ? "Ver como lista" : "Ver como cuadrícula"}">${icon(view === "grid" ? "rows" : "grid")}</button>
     ${iconBtn("refresh", "retry", "Actualizar")}`);
@@ -511,6 +513,7 @@ onAct(root, {
   up: () => { location.hash = filesHref(parentDir(path)); },
   branch(btn) { const p = btn.dataset.to; if (!treeOpen.delete(p)) { treeOpen.add(p); loadTree(); } drawTree(); },
   mkdir, paste: () => paste(),
+  duplicates: () => openDuplicates(path, () => { load(); loadTree(); }),
   refresh: () => { load(); loadTree(); },
   view() { view = view === "grid" ? "list" : "grid"; localStorage.setItem("files-view", view); draw(); },
   sort: (btn) => sortBy(btn.dataset.by, sort.key === btn.dataset.by && !sort.desc),

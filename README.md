@@ -274,6 +274,16 @@ carpeta del sitio de donde salió. El archivo solo se reemplaza cuando la descar
 nueva termina; si ya no está en el sitio, se queda como estaba. Solo funciona con
 lo bajado de los sitios soportados (no videos de yt-dlp ni torrents).
 
+**Buscar duplicados** compara los videos de la carpeta abierta y sus subcarpetas
+por su imagen, así que encuentra el mismo video con otro nombre, resolución o
+códec. No encuentra versiones recortadas ni videos casi negros. Lee un archivo a la vez y con prioridad
+baja, para no castigar el disco; lo leído se guarda en `state/duplicates/` y la
+siguiente búsqueda solo lee lo nuevo. Las descargas sin terminar no cuentan. No
+borra nada por su cuenta: tú marcas qué copias sobran y una siempre se queda. Usa
+[Video Duplicate Finder](https://github.com/0x90d/videoduplicatefinder)
+(`vdf-cli`, AGPL-3.0), un programa aparte que ya viene en el `Dockerfile`; fuera
+de Docker hay que instalarlo. En x64 pide un procesador con SSE4.2 y POPCNT.
+
 En Vigiladas, cada carpeta muestra su último hallazgo aunque las revisiones
 siguientes no traigan nada, y al desplegarla, los anteriores con el estado de
 cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los
@@ -283,7 +293,7 @@ llegó desde tu última visita sale como "Nuevo" y se cuenta en el menú.
 Varios enlaces pueden guardar en una misma carpeta: ponles el mismo nombre o usa
 **Agregar otro enlace**. Si ya hay un archivo con el mismo nombre y tamaño, se
 omite; si solo coincide el nombre, el nuevo se guarda como "nombre (2)". Un
-archivo repetido con otro nombre no se detecta.
+archivo repetido con otro nombre no se detecta al bajarlo.
 
 Interfaz web sobre el mismo motor de descarga: pegás una URL (o una carpeta,
 o un batch de varias líneas), elegís carpeta de salida y modo de proxy, y
