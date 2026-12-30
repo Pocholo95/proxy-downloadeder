@@ -84,12 +84,13 @@ def filename_from_header(header):
     return None
 
 
-def sha256_file(path):
-    h = hashlib.sha256()
+def matches_hash(path, expected):
+    """Whether a file has that hash, SHA-256 or MD5 (told apart by length)."""
+    h = hashlib.md5() if len(expected) == 32 else hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
-    return h.hexdigest()
+    return h.hexdigest() == expected.lower()
 
 
 def comment_batch_line(batch_file, original_line, status="OK"):

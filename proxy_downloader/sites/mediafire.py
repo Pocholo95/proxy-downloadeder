@@ -32,10 +32,8 @@ HREF_RE         = re.compile(r'href="([^"]+)"', re.I)
 SCRAMBLED_RE    = re.compile(r'data-scrambled-url="([^"]+)"', re.I)
 
 # Mediafire's "hash" field is SHA-256 for modern files but MD5 for very old
-# ones (per their docs) — we only ever compute SHA-256 locally, so an MD5
-# value here must be ignored rather than compared (it would never match and
-# would wrongly flag every such file as corrupt).
-_SHA256_RE = re.compile(r'^[0-9a-f]{64}$', re.I)
+# ones (per their docs).
+_HASH_RE = re.compile(r'^(?:[0-9a-f]{64}|[0-9a-f]{32})$', re.I)
 
 
 class MediafireProvider(SiteProvider):
@@ -152,7 +150,7 @@ class MediafireProvider(SiteProvider):
     def expected_hash(self, file_id):
         info = self._get_info(file_id)
         h = info.get("hash") if info else None
-        return h if h and _SHA256_RE.match(h) else None
+        return h if h and _HASH_RE.match(h) else None
 
     def check_size(self, file_id):
         info = self._get_info(file_id)

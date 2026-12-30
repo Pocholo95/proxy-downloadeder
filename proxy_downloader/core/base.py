@@ -141,8 +141,9 @@ class SiteProvider(ABC):
         return {"User-Agent": "Mozilla/5.0"}
 
     def expected_hash(self, file_id):
-        """Return the expected SHA-256 hex digest for integrity checking, or None
-        if the site doesn't expose one / verification should be skipped."""
+        """Return the expected SHA-256 or MD5 hex digest for integrity checking,
+        or None if the site doesn't expose one / verification should be
+        skipped. Called after download_url()."""
         return None
 
     def check_size(self, file_id):

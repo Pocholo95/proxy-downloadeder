@@ -12,7 +12,7 @@ from rich.progress import Progress, BarColumn, DownloadColumn, TransferSpeedColu
 
 from ..config import TIMEOUT, PERMANENT_FAIL, MIN_SPEED_KB
 from ..ui import console
-from ..utils import sanitize_filename, filename_from_header, sha256_file
+from ..utils import sanitize_filename, filename_from_header, matches_hash
 from . import aria2
 from .base import FileUnavailable, RateLimited
 
@@ -25,6 +25,11 @@ class Cancelled(Exception):
     """Raised internally when `cancel_event` is set mid-download, to unwind
     straight out of the retry loop without being treated as a transient
     failure (which would penalize a perfectly good proxy and keep retrying)."""
+
+# The same file failing its check this many times isn't a bad connection: the
+# site has it damaged, and another try would only fetch it all again.
+MAX_BAD_HASHES = 3
+BAD_HASH = "Llega dañado: no coincide con el hash que publica el sitio"
 
 
 def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SPEED_KB, hint_name=None,
@@ -61,6 +66,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
     if resume_from:
         console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
 
+    bad_hashes = 0
     while True:
         if cancel_event is not None and cancel_event.is_set():
             report("cancelled", filename=fname)
@@ -212,12 +218,16 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
             expected_hash = provider.expected_hash(file_id)
             if expected_hash:
                 console.print(f"  [dim]🔍 Verifying integrity...[/dim]")
-                actual_hash = sha256_file(tmp)
-                if actual_hash != expected_hash:
+                if not matches_hash(tmp, expected_hash):
                     tmp.unlink(missing_ok=True)
                     resume_from = 0
-                    raise DownloadError("SHA-256 mismatch — file corrupted, retrying from scratch")
-                console.print(f"  [dim]✓ SHA-256 OK[/dim]")
+                    bad_hashes += 1
+                    if bad_hashes >= MAX_BAD_HASHES:
+                        console.print(f"  [red]✗ {BAD_HASH}[/red]")
+                        report("failed", filename=fname, message=BAD_HASH)
+                        return False, None
+                    raise DownloadError("Hash mismatch — file corrupted, retrying from scratch")
+                console.print(f"  [dim]✓ Hash OK[/dim]")
 
             if not provider.postprocess(tmp, file_id):
                 tmp.unlink(missing_ok=True)
@@ -300,6 +310,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
 
     attempt = 0
     stall = 0
+    bad_hashes = 0
 
     fname    = sanitize_filename(hint_name) if hint_name else None
     filepath = (Path(output_dir) / fname) if fname else None
@@ -485,12 +496,16 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
             expected_hash = provider.expected_hash(file_id)
             if expected_hash:
                 console.print(f"  [dim]🔍 Verifying integrity...[/dim]")
-                actual_hash = sha256_file(tmp)
-                if actual_hash != expected_hash:
+                if not matches_hash(tmp, expected_hash):
                     tmp.unlink(missing_ok=True)
                     resume_from = 0
-                    raise DownloadError("SHA-256 mismatch — file corrupted, retrying from scratch")
-                console.print(f"  [dim]✓ SHA-256 OK[/dim]")
+                    bad_hashes += 1
+                    if bad_hashes >= MAX_BAD_HASHES:
+                        console.print(f"  [red]✗ {BAD_HASH}[/red]")
+                        report("failed", filename=fname, message=BAD_HASH)
+                        return False, None
+                    raise DownloadError("Hash mismatch — file corrupted, retrying from scratch")
+                console.print(f"  [dim]✓ Hash OK[/dim]")
 
             if not provider.postprocess(tmp, file_id):
                 tmp.unlink(missing_ok=True)
@@ -634,13 +649,12 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
         expected_hash = provider.expected_hash(file_id)
         if expected_hash:
             console.print(f"  [dim]🔍 Verifying integrity...[/dim]")
-            actual_hash = sha256_file(tmp)
-            if actual_hash != expected_hash:
+            if not matches_hash(tmp, expected_hash):
                 tmp.unlink(missing_ok=True)
-                console.print(f"  [red]✗ SHA-256 mismatch — deleted[/red]")
-                report("failed", message="SHA-256 mismatch")
+                console.print(f"  [red]✗ {BAD_HASH}[/red]")
+                report("failed", message=BAD_HASH)
                 return False, None
-            console.print(f"  [dim]✓ SHA-256 OK[/dim]")
+            console.print(f"  [dim]✓ Hash OK[/dim]")
 
         if not provider.postprocess(tmp, file_id):
             tmp.unlink(missing_ok=True)

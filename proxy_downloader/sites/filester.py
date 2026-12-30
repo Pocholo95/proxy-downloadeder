@@ -45,6 +45,7 @@ FILE_ITEM_RE = re.compile(
 )
 PAGE_LINK_RE = re.compile(r'\?page=(\d+)"[^>]*class="page-link"')
 SUBFOLDER_RE = re.compile(r'href="/f/([A-Za-z0-9]+)"[^>]*class="subfolder-item"')
+SHA256_RE    = re.compile(r'SHA-256</span>\s*<span[^>]*>\s*([0-9a-f]{64})', re.I)
 TITLE_RE     = re.compile(r'property="og:title" content="([^"]*)"')
 
 
@@ -130,6 +131,14 @@ class FilesterProvider(SiteProvider):
         if data.get("name"):
             self._name_cache[file_id] = data["name"]
         return f"{server}/v2/{quote(file_path)}?token={quote(token)}&download=true"
+
+    def expected_hash(self, file_id):
+        try:
+            r = requests.get(self.file_url(file_id), headers=self.request_headers(file_id), timeout=TIMEOUT)
+            m = SHA256_RE.search(r.text)
+        except requests.RequestException:
+            return None
+        return m.group(1) if m else None
 
     def file_url(self, file_id):
         return f"https://filester.me/d/{file_id}"

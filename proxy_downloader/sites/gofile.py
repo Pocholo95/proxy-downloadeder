@@ -60,6 +60,7 @@ class GofileProvider(SiteProvider):
     def __init__(self):
         self._token = None
         self._token_lock = threading.Lock()
+        self._md5 = {}
 
     # ── account / anti-scraping token plumbing ──
     @staticmethod
@@ -201,7 +202,11 @@ class GofileProvider(SiteProvider):
             raise RateLimited("gofile: el servidor del archivo está saturado")
         if not link:
             raise FileUnavailable("gofile no devolvió un link de descarga para este archivo")
+        self._md5[file_id] = content.get("md5")
         return link
+
+    def expected_hash(self, file_id):
+        return self._md5.get(file_id)
 
     def file_url(self, file_id):
         return f"https://gofile.io/d/{file_id}"
