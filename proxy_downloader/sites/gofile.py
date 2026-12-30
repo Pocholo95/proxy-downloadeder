@@ -60,7 +60,6 @@ class GofileProvider(SiteProvider):
     def __init__(self):
         self._token = None
         self._token_lock = threading.Lock()
-        self._folders = {}  # folder id -> folder_info()
 
     # ── account / anti-scraping token plumbing ──
     @staticmethod
@@ -89,6 +88,20 @@ class GofileProvider(SiteProvider):
             return self._token
 
     def _get_content(self, content_id, proxies=None):
+        """A file, or a folder with all its children."""
+        content, more = self._get_page(content_id, 1, proxies)
+        page = 1
+        while more:
+            page += 1
+            extra, more = self._get_page(content_id, page, proxies)
+            children = extra.get("children") or {}
+            if not children.keys() - content["children"].keys():
+                break
+            content["children"].update(children)
+        return content
+
+    def _get_page(self, content_id, page, proxies, renew=True):
+        """(content, whether there are more pages)"""
         token = self._ensure_token()
         headers = {
             "X-Website-Token": self._website_token(token),
@@ -96,8 +109,14 @@ class GofileProvider(SiteProvider):
             "Authorization": f"Bearer {token}",
             "User-Agent": USER_AGENT,
         }
-        url = f"{API_BASE}/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
-        r = requests.get(url, headers=headers, proxies=proxies, timeout=15)
+        params = {"cache": "true", "sortField": "createTime", "sortDirection": 1, "pageSize": 100, "page": page}
+        r = requests.get(f"{API_BASE}/contents/{content_id}", params=params,
+                         headers=headers, proxies=proxies, timeout=15)
+        if r.status_code == 401 and renew:  # the guest account expired
+            with self._token_lock:
+                if self._token == token:  # else another download already renewed it
+                    self._token = None
+            return self._get_page(content_id, page, proxies, renew=False)
         if r.status_code == 429:
             raise RateLimited("gofile: rate limited")
         if r.status_code == 404:  # not the proxy's fault: retrying won't help
@@ -112,7 +131,7 @@ class GofileProvider(SiteProvider):
         content = payload["data"]
         if content.get("passwordStatus") not in (None, "passwordOk"):
             raise FileUnavailable("Contenido protegido con contraseña — no soportado")
-        return content
+        return content, bool((payload.get("metadata") or {}).get("hasNextPage"))
 
     # ── SiteProvider interface ──
     def extract_file_id(self, line):
@@ -138,19 +157,14 @@ class GofileProvider(SiteProvider):
         except Exception as e:
             console.print(f"[red]✗ Error resolving gofile folder {folder_id}: {e}[/red]")
             return []
-        sizes = {}
-        items = self._flatten(content, "", sizes)
+        files = self._flatten(content, "")
         name = content.get("name") or ""
         # Folders created without a name are called like their own code.
         if content["type"] != "folder" or name in (folder_id, content.get("id"), content.get("code"), "root"):
             name = ""
-        self._folders[folder_id] = (name, sizes)
-        return items
+        return self._listed(folder_id, name, files)
 
-    def folder_info(self, folder_id):
-        return self._folders.get(folder_id)
-
-    def _flatten(self, content, prefix, sizes):
+    def _flatten(self, content, prefix):
         """Folder listings only expand one level deep — a child that's itself
         a folder needs its own /contents lookup to see what's inside. Nested
         folders get flattened into the single output subdirectory the engine
@@ -158,8 +172,7 @@ class GofileProvider(SiteProvider):
         filename (sanitize_filename() strips real "/" separators anyway)."""
         if content["type"] != "folder":
             name = f"{prefix} - {content['name']}" if prefix else content["name"]
-            sizes[name] = content.get("size")
-            return [(content["id"], name)]
+            return [(content["id"], name, content.get("size"))]
 
         items = []
         for child in content.get("children", {}).values():
@@ -170,10 +183,9 @@ class GofileProvider(SiteProvider):
                 except Exception as e:
                     console.print(f"[red]✗ Error resolving gofile subfolder {child['id']}: {e}[/red]")
                     continue
-                items.extend(self._flatten(child_content, child_prefix, sizes))
+                items.extend(self._flatten(child_content, child_prefix))
             else:
-                sizes[child_prefix] = child.get("size")
-                items.append((child["id"], child_prefix))
+                items.append((child["id"], child_prefix, child.get("size")))
         return items
 
     def download_url(self, file_id, proxies=None):
@@ -183,6 +195,10 @@ class GofileProvider(SiteProvider):
                 "Ese link de gofile es una carpeta — usá modo carpeta (-F) o pegalo en un batch"
             )
         link = content.get("link")
+        if not link or link == "overloaded":
+            link = content.get("directLink") or link
+        if link == "overloaded":
+            raise RateLimited("gofile: el servidor del archivo está saturado")
         if not link:
             raise FileUnavailable("gofile no devolvió un link de descarga para este archivo")
         return link

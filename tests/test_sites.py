@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from proxy_downloader.sites import filester, mediafire
+from proxy_downloader.sites import filester, gofile, mediafire
 
 
 def answer(text="", data=None, status=200):
@@ -56,3 +56,20 @@ def test_mediafire_link_of_the_button(monkeypatch, button):
     monkeypatch.setattr(site, "_get_info", lambda _: None)
     monkeypatch.setattr(mediafire.requests, "get", lambda *a, **k: answer(f'<a {button} id="downloadButton">'))
     assert site.download_url("x") == "https://dl/x.zip"
+
+
+def test_gofile_renews_its_account_and_reads_every_page(monkeypatch):
+    tokens = iter(["viejo", "nuevo"])
+    monkeypatch.setattr(gofile.requests, "post", lambda *a, **k: answer(
+        data={"status": "ok", "data": {"token": next(tokens)}}))
+
+    def get(url, params, headers, **kwargs):
+        if headers["Authorization"] == "Bearer viejo":
+            return answer(status=401)
+        n = params["page"]
+        return answer(data={"status": "ok", "metadata": {"hasNextPage": n < 2}, "data": {
+            "type": "folder", "id": "u", "name": "Fotos",
+            "children": {f"f{n}": {"type": "file", "id": f"f{n}", "name": f"{n}.jpg", "size": n}}}})
+    monkeypatch.setattr(gofile.requests, "get", get)
+
+    assert gofile.GofileProvider().resolve_folder("AbC") == [("f1", "1.jpg"), ("f2", "2.jpg")]
