@@ -27,3 +27,30 @@ def test_a_file_that_fails_its_hash_is_not_kept(tmp_path, monkeypatch, good):
     assert ok is good
     assert [f.name for f in tmp_path.iterdir()] == (["a.bin"] if good else [])
     assert len(gets) == (1 if good else downloader.MAX_BAD_HASHES)
+
+
+@pytest.mark.parametrize("cuts", [1, 99])
+def test_a_server_that_cannot_be_reached_is_asked_again(tmp_path, monkeypatch, cuts):
+    asked, reports = [], []
+
+    def head(*args, **kwargs):
+        asked.append(1)
+        if len(asked) <= cuts:
+            raise downloader.requests.exceptions.ConnectionError("Failed to resolve")
+        return SimpleNamespace(status_code=200, headers={"Content-Length": "4"})
+
+    def fetch(url, dest, **kwargs):
+        dest.write_bytes(b"hola")
+        return "done", None
+    monkeypatch.setattr(downloader.requests, "head", head)
+    monkeypatch.setattr(downloader.aria2, "fetch", fetch)
+    monkeypatch.setattr(downloader.time, "sleep", lambda _: None)
+    site = SimpleNamespace(download_url=lambda *a, **k: "https://x/f", request_headers=lambda _: {},
+                           expected_hash=lambda _: None, postprocess=lambda *a: True)
+
+    ok, _ = downloader.download_direct(site, "id", tmp_path, "a.bin",
+                                       progress_cb=lambda status, **info: reports.append((status, info.get("message"))))
+
+    assert ok is (cuts == 1)
+    assert len(asked) == (2 if ok else len(downloader.REACH_WAITS) + 1)
+    assert reports[-1] == (("done", None) if ok else ("failed", downloader.UNREACHABLE))

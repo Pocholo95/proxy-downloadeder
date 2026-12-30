@@ -32,6 +32,11 @@ class Cancelled(Exception):
 MAX_BAD_HASHES = 3
 BAD_HASH = "Llega dañado: no coincide con el hash que publica el sitio"
 
+# Seconds to wait before asking again for a file whose server can't be reached:
+# a DNS that didn't answer or a dropped connection tends to be back shortly.
+REACH_WAITS = (3, 10, 20)
+UNREACHABLE = "No se pudo conectar con el servidor del archivo; puede ser algo pasajero, reintenta en un rato"
+
 
 def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SPEED_KB, hint_name=None,
                    progress_cb=None, cancel_event=None):
@@ -577,14 +582,26 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
         if cancel_event is not None and cancel_event.is_set():
             report("cancelled", filename=hint_name)
             return False, "cancelled"
-        url = provider.download_url(file_id)
-        if not url:
-            console.print("  [red]✗ El sitio no devolvió un link de descarga[/red]")
-            report("failed", message="No download URL")
-            return False, None
-        headers = provider.request_headers(file_id)
-        report("resolving", filename=hint_name)
-        r = requests.head(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
+        for wait in (*REACH_WAITS, None):
+            try:
+                url = provider.download_url(file_id)
+                if not url:
+                    console.print("  [red]✗ El sitio no devolvió un link de descarga[/red]")
+                    report("failed", message="No download URL")
+                    return False, None
+                headers = provider.request_headers(file_id)
+                report("resolving", filename=hint_name)
+                r = requests.head(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
+                break
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                console.print(f"  [yellow]⚠  {e}[/yellow]")
+                if wait is None:
+                    raise DownloadError(UNREACHABLE) from e
+                report("retry", filename=hint_name, message=UNREACHABLE)
+                if cancel_event is None:
+                    time.sleep(wait)
+                elif cancel_event.wait(wait):
+                    raise Cancelled()
         if r.status_code in PERMANENT_FAIL:
             console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
             report("failed", message=f"HTTP {r.status_code}")
