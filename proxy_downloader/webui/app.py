@@ -26,6 +26,7 @@ from .ytdlp_jobs import YtdlpManager
 from .torrent_jobs import TorrentManager
 from .extension_jobs import ExtensionJobManager
 from .watchers import WatcherManager
+from .duplicates import DuplicateFinder, DuplicatesError
 from . import download_history
 from . import download_router
 
@@ -45,6 +46,16 @@ ytdlp_manager = YtdlpManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 torrent_manager = TorrentManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 extension_manager = ExtensionJobManager(base_output_dir=OUTPUT_DIR, state_dir=STATE_DIR)
 watcher_manager = WatcherManager(state_dir=STATE_DIR, job_manager=manager)
+
+
+def _unfinished_torrents():
+    """Torrents write straight to the final names, so half a video would look
+    like a finished one."""
+    return [Path(j.output_dir, j.name) for j in torrent_manager.list_jobs()
+            if j.name and j.status not in ("done", "seeding")]
+
+
+duplicate_finder = DuplicateFinder(OUTPUT_DIR, STATE_DIR, _unfinished_torrents)
 
 
 def _stage_upload_path(filename):
@@ -587,6 +598,34 @@ def api_optimize_file():
     except video_optimize.OptimizeError as e:
         return jsonify({"error": str(e)}), 500
     return jsonify({"ok": True})
+
+
+@app.get("/api/duplicates")
+def api_duplicates():
+    """State of the scan, plus the last results with ?groups=1."""
+    out = {"scan": duplicate_finder.status()}
+    if request.args.get("groups"):
+        out["results"] = duplicate_finder.results()
+    return jsonify(out)
+
+
+@app.post("/api/duplicates/scan")
+def api_scan_duplicates():
+    data = request.get_json(silent=True) or {}
+    try:
+        duplicate_finder.start(data.get("path", ""))
+    except files_api.UnsafePath:
+        return jsonify({"error": "invalid path"}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "not found"}), 404
+    except DuplicatesError as e:
+        return jsonify({"error": str(e)}), 409
+    return jsonify({"scan": duplicate_finder.status()}), 201
+
+
+@app.post("/api/duplicates/cancel")
+def api_cancel_duplicates():
+    return jsonify({"ok": duplicate_finder.cancel()})
 
 
 @app.get("/api/uploads/sites")
