@@ -1,0 +1,1 @@
+- [videos-duplicados](videos-duplicados.md) — usar `vdf-cli` como programa aparte y leer su JSON
