@@ -18,6 +18,11 @@ from . import files
 
 VDF_BIN = os.environ.get("VDF_BIN", "vdf-cli")
 STOP_TIMEOUT = 15
+# What vdf-cli has no flags for. By default it looks at a single frame, which
+# misses videos that are dark at that point, and compares lengths up to 20 %
+# apart. The retry is for the file that was being read if it gets killed (the
+# container restarting): otherwise it would be left out for good.
+SETTINGS = {"ThumbnailCount": 3, "PercentDurationDifference": 5, "AlwaysRetryFailedSampling": True}
 _PROGRESS_RE = re.compile(r"^\[\s*(\d+)%\] (\d+)/(\d+)")
 
 
@@ -114,7 +119,7 @@ class DuplicateFinder:
 
     @staticmethod
     def _stop(proc):
-        proc.terminate()  # lets it save what it has read so far
+        proc.terminate()
         try:
             proc.wait(STOP_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -132,6 +137,7 @@ class DuplicateFinder:
         low = [*(["nice", "-n", "19"] if shutil.which("nice") else []),
                *(["ionice", "-c", "3"] if shutil.which("ionice") else [])]
         return [*low, VDF_BIN, "scan-and-compare", "--include", str(target), "--db", str(self.dir),
+                "--settings", str(self.dir / "settings.json"), "--checkpoint-interval", "1",
                 "--parallelism", "1", "--matching-parallelism", "1", "--format", "json", "--output", str(out),
                 *(a for p in unfinished for a in ("--exclude", str(p)))]
 
@@ -141,6 +147,7 @@ class DuplicateFinder:
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
             out.unlink(missing_ok=True)
+            (self.dir / "settings.json").write_text(json.dumps(SETTINGS))
             unfinished = [Path(p).resolve() for p in self.unfinished()]
             # .NET won't start without libicu unless told to do without it.
             env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
