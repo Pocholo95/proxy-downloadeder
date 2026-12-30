@@ -17,10 +17,13 @@ since Bunkr doesn't publish an API):
     resolves via `POST https://dl.bunkr.cr/api/_001_v2 {"id": file_id}` ->
     `{"mediafiles": base_url, "path": path}`.
   - Either way, the resulting path then needs signing:
-    `GET https://glb-apisign.cdn.cr/sign?path=<path>` -> `{"token", "ex"}`,
+    `GET <signUrl>?path=<path>` -> `{"token", "ex"}`,
     appended as `?token=...&ex=...` to the CDN URL. That signed link is
     short-lived, so (like Mediafire/FileDitch) it's resolved fresh on every
-    download attempt rather than cached.
+    download attempt rather than cached. Bunkr moves the signing host (the
+    old glb-apisign.cdn.cr started answering 403 to everything in December
+    2026); the item page says the current one in `var signUrl`, so that one
+    wins and SIGN_API is only for pages that don't carry it.
   - A pasted batch can also contain links copied straight off a CDN node
     (`cdn.bunkr.ru`, `cdn3.bunkr.ru`, `cdn4.bunkr.ru`, ...) instead of an
     item page — e.g. right-click "copy video address" on the page's
@@ -40,6 +43,7 @@ None of this is bypassing real security — same access a browser gets for a
 public link, just automated; no anti-bot/PoW/CAPTCHA was hit in testing.
 """
 import html
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse, urlunparse
@@ -51,7 +55,7 @@ from ..core.base import SiteProvider, FileUnavailable
 from ..core.registry import register
 from ..ui import console
 
-SIGN_API         = "https://glb-apisign.cdn.cr/sign"
+SIGN_API         = "https://sign-1sze5u7f.cdn.cr/sign"
 DOWNLOAD_API     = "https://dl.bunkr.cr/api/_001_v2"
 DOWNLOAD_REFERER = "https://dl.bunkrr.cr/"
 USER_AGENT       = "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0"
@@ -75,6 +79,7 @@ DIRECT_CDN_RE = re.compile(r'(?:https?://)?[a-z0-9.-]*bunkr[a-z0-9.-]*\.\w+/(?!a
 FOLDER_URL_RE = re.compile(r'(?:https?://)?([a-z0-9.-]*bunkr[a-z0-9.-]*\.\w+)/a/([^\s?#]+)', re.I)
 
 JS_CDN_RE     = re.compile(r'var\s+jsCDN\s*=\s*"([^"]+)"')
+SIGN_URL_RE   = re.compile(r'var\s+signUrl\s*=\s*["\']([^"\']+)["\']')
 FILE_ID_RE    = re.compile(r'<script[^>]*\bdata-file-id="(\d+)"')
 ITEM_LINK_RE  = re.compile(r'<a[^>]*class="after:absolute after:z-10 after:inset-0"[^>]*href="([^"]+)"')
 # The item page's real filename -- see module docstring. Matched loosely
@@ -90,6 +95,14 @@ PAGE_NUM_RE   = re.compile(r'\d+')
 
 def _full_url(u):
     return u if u.startswith(("http://", "https://")) else f"https://{u}"
+
+
+def _js_string(raw):
+    """The text of a JS string literal: undoes `\\/`, `\\u0026`, etc."""
+    try:
+        return json.loads(f'"{raw}"')
+    except ValueError:
+        return raw.replace(r"\/", "/")
 
 
 class BunkrProvider(SiteProvider):
@@ -111,6 +124,9 @@ class BunkrProvider(SiteProvider):
     # connection is the safer default here; can revisit if it turns out
     # not to be the actual cause.
     use_aria2_by_default = False
+
+    # The last signing address a page gave, for the pages that carry none.
+    _sign_url = SIGN_API
 
     def owns(self, line):
         low = line.strip().lower()
@@ -216,9 +232,13 @@ class BunkrProvider(SiteProvider):
         r.raise_for_status()
         html = r.text
 
+        sign_match = SIGN_URL_RE.search(html)
+        if sign_match:
+            self._sign_url = _js_string(sign_match.group(1))
+
         cdn_match = JS_CDN_RE.search(html)
         if cdn_match:
-            cdn_url = cdn_match.group(1).replace(r"\/", "/")
+            cdn_url = _js_string(cdn_match.group(1))
             media_path = urlparse(cdn_url).path
         else:
             id_match = FILE_ID_RE.search(html)
@@ -237,7 +257,7 @@ class BunkrProvider(SiteProvider):
             cdn_url = urlunparse(urlparse(base_url)._replace(path=path))
             media_path = path
 
-        sign = requests.get(SIGN_API, params={"path": media_path},
+        sign = requests.get(self._sign_url, params={"path": media_path},
                              headers={"User-Agent": USER_AGENT}, proxies=proxies, timeout=TIMEOUT)
         if sign.status_code != 200:
             return None
