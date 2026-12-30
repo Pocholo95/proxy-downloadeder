@@ -24,8 +24,9 @@ doesn't publish a public spec for the free/guest tier:
     shell instead of erroring.
 
 None of this is a security boundary we're defeating — it's the same access
-a browser gets for a public link, just automated. Password-protected
-content isn't supported (skipped rather than guessed at).
+a browser gets for a public link, just automated. The password of protected
+content comes in the link (`?password=...`) and is sent hashed, like the
+site's own page does.
 """
 import hashlib
 import re
@@ -34,7 +35,7 @@ import time
 
 import requests
 
-from ..core.base import SiteProvider, FileUnavailable, RateLimited
+from ..core.base import SiteProvider, FileUnavailable, PasswordRequired, RateLimited, keep_password, split_password
 from ..core.registry import register
 from ..ui import console
 
@@ -103,6 +104,7 @@ class GofileProvider(SiteProvider):
 
     def _get_page(self, content_id, page, proxies, renew=True):
         """(content, whether there are more pages)"""
+        asked_id = content_id
         token = self._ensure_token()
         headers = {
             "X-Website-Token": self._website_token(token),
@@ -110,14 +112,17 @@ class GofileProvider(SiteProvider):
             "Authorization": f"Bearer {token}",
             "User-Agent": USER_AGENT,
         }
+        content_id, password = split_password(content_id)
         params = {"cache": "true", "sortField": "createTime", "sortDirection": 1, "pageSize": 100, "page": page}
+        if password:
+            params["password"] = hashlib.sha256(password.encode()).hexdigest()
         r = requests.get(f"{API_BASE}/contents/{content_id}", params=params,
                          headers=headers, proxies=proxies, timeout=15)
         if r.status_code == 401 and renew:  # the guest account expired
             with self._token_lock:
                 if self._token == token:  # else another download already renewed it
                     self._token = None
-            return self._get_page(content_id, page, proxies, renew=False)
+            return self._get_page(asked_id, page, proxies, renew=False)
         if r.status_code == 429:
             raise RateLimited("gofile: rate limited")
         if r.status_code == 404:  # not the proxy's fault: retrying won't help
@@ -131,7 +136,7 @@ class GofileProvider(SiteProvider):
             raise RateLimited(f"gofile devolvió estado inesperado: {status}")
         content = payload["data"]
         if content.get("passwordStatus") not in (None, "passwordOk"):
-            raise FileUnavailable("Contenido protegido con contraseña — no soportado")
+            raise PasswordRequired(wrong=bool(password))
         return content, bool((payload.get("metadata") or {}).get("hasNextPage"))
 
     # ── SiteProvider interface ──
@@ -147,46 +152,50 @@ class GofileProvider(SiteProvider):
         if not line or line.startswith("#"):
             return None
         m = URL_ID_RE.search(line)
-        return m.group(1) if m else None
+        return keep_password(m.group(1), line) if m else None
 
     def resolve_folder(self, folder_id):
         try:
             content = self._get_content(folder_id)
+        except PasswordRequired:
+            raise
         except (FileUnavailable, RateLimited) as e:
             console.print(f"[red]✗ gofile {folder_id}: {e}[/red]")
             return []
         except Exception as e:
             console.print(f"[red]✗ Error resolving gofile folder {folder_id}: {e}[/red]")
             return []
-        files = self._flatten(content, "")
+        code = split_password(folder_id)[0]
+        files = self._flatten(content, "", folder_id[len(code):])
         name = content.get("name") or ""
         # Folders created without a name are called like their own code.
-        if content["type"] != "folder" or name in (folder_id, content.get("id"), content.get("code"), "root"):
+        if content["type"] != "folder" or name in (code, content.get("id"), content.get("code"), "root"):
             name = ""
         return self._listed(folder_id, name, files)
 
-    def _flatten(self, content, prefix):
+    def _flatten(self, content, prefix, password):
         """Folder listings only expand one level deep — a child that's itself
         a folder needs its own /contents lookup to see what's inside. Nested
         folders get flattened into the single output subdirectory the engine
         creates for this top-level folder_id, with the path baked into the
-        filename (sanitize_filename() strips real "/" separators anyway)."""
+        filename (sanitize_filename() strips real "/" separators anyway).
+        `password`: what keep_password() added to the folder's id."""
         if content["type"] != "folder":
             name = f"{prefix} - {content['name']}" if prefix else content["name"]
-            return [(content["id"], name, content.get("size"))]
+            return [(content["id"] + password, name, content.get("size"))]
 
         items = []
         for child in content.get("children", {}).values():
             child_prefix = f"{prefix} - {child['name']}" if prefix else child["name"]
             if child["type"] == "folder":
                 try:
-                    child_content = self._get_content(child["id"])
+                    child_content = self._get_content(child["id"] + password)
                 except Exception as e:
                     console.print(f"[red]✗ Error resolving gofile subfolder {child['id']}: {e}[/red]")
                     continue
-                items.extend(self._flatten(child_content, child_prefix))
+                items.extend(self._flatten(child_content, child_prefix, password))
             else:
-                items.append((child["id"], child_prefix, child.get("size")))
+                items.append((child["id"] + password, child_prefix, child.get("size")))
         return items
 
     def download_url(self, file_id, proxies=None):

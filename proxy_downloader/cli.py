@@ -18,7 +18,7 @@ from . import sites  # noqa: F401  (import triggers site provider registration)
 from . import site_prefs
 from . import proxy_sources
 from .config import MIN_SPEED_KB, MAX_CHECK_THREADS, CACHE_FILE
-from .core import registry
+from .core import PasswordRequired, registry
 from .core.downloader import download_file, download_direct, download_direct_requests
 from .ui import console
 from .utils import folder_dir, is_same_file, sanitize_filename, comment_batch_line
@@ -172,6 +172,16 @@ def _resolve_folder_jobs(provider, folder_id, output_dir):
     return jobs, sub_dir
 
 
+def _read_folder(provider, folder_id, output_dir):
+    """_resolve_folder_jobs() for the terminal, where a missing password is
+    one more unreadable folder."""
+    try:
+        return _resolve_folder_jobs(provider, folder_id, output_dir)
+    except PasswordRequired as e:
+        console.print(f"[red]✗ {e}[/red]")
+        return [], None
+
+
 def main():
     p = ArgumentParser(description="Multi-site downloader with proxies, resume, and folder support")
     group = p.add_mutually_exclusive_group()
@@ -238,7 +248,7 @@ def main():
             console.print("[red]✗ No se reconoce el sitio para esa carpeta (probá --list-sites)[/red]")
             sys.exit(1)
         folder_id = provider.extract_folder_id(args.folder) or args.folder.strip()
-        jobs, output_dir = _resolve_folder_jobs(provider, folder_id, output_dir)
+        jobs, output_dir = _read_folder(provider, folder_id, output_dir)
         if not jobs:
             sys.exit(1)
 
@@ -268,7 +278,7 @@ def main():
                 continue
             folder_id = provider.extract_folder_id(line)
             if folder_id:
-                folder_jobs, _ = _resolve_folder_jobs(provider, folder_id, current_dir)
+                folder_jobs, _ = _read_folder(provider, folder_id, current_dir)
                 jobs.extend(folder_jobs)
                 continue
             fid = provider.extract_file_id(line)
@@ -289,7 +299,7 @@ def main():
             sys.exit(1)
         folder_id = provider.extract_folder_id(raw)
         if folder_id:
-            jobs, output_dir = _resolve_folder_jobs(provider, folder_id, output_dir)
+            jobs, output_dir = _read_folder(provider, folder_id, output_dir)
             if not jobs:
                 sys.exit(1)
         else:

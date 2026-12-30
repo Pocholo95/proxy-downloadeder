@@ -36,7 +36,7 @@ from types import SimpleNamespace
 from .. import site_prefs
 from ..cli import _resolve_folder_jobs, _job_uses_proxy, FOLDER_LABEL_RE
 from ..config import MIN_SPEED_KB
-from ..core import registry
+from ..core import PasswordRequired, registry
 from ..core.downloader import Cancelled, download_file, download_direct, download_direct_requests
 from .. import proxy_sources
 from ..ui import console
@@ -1242,6 +1242,10 @@ class JobManager:
         job.unresolved instead of raising, so the rest of a batch still runs."""
         try:
             raw_items, sub_dir = _resolve_folder_jobs(provider, folder_id, out_dir)
+        except PasswordRequired as e:
+            job.log(f"⚠  {link}: {e}")
+            job.unresolved.append(f"{link} ({e})")
+            return []
         except Exception as e:
             job.log(f"⚠  No se pudo leer {link}: {type(e).__name__}: {e}")
             job.unresolved.append(link)

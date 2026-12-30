@@ -5,8 +5,25 @@ SiteProvider, fill in the fields/methods below, and register an instance
 in proxy_downloader/sites/__init__.py. See sites/pixeldrain.py for a
 complete example and sites/README.md for a step-by-step guide.
 """
+import re
 from abc import ABC, abstractmethod
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+
+
+PASSWORD_RE = re.compile(r'[?&]password=([^&#\s]+)', re.I)
+
+
+def keep_password(site_id, line):
+    """The id with the `?password=` of its link, if any. It travels inside
+    the id so queued files and watched folders still have it later."""
+    m = PASSWORD_RE.search(line)
+    return f"{site_id}?password={m.group(1)}" if m else site_id
+
+
+def split_password(site_id):
+    """(id, password or "") of what keep_password() made."""
+    clean, _, password = site_id.partition("?password=")
+    return clean, unquote(password)
 
 
 class FileUnavailable(Exception):
@@ -14,6 +31,15 @@ class FileUnavailable(Exception):
     positively confirmed the file is gone (deleted, private, quota-expired) —
     not a network hiccup. The engine treats this as permanent: it stops
     immediately instead of burning through the proxy pool retrying."""
+
+
+class PasswordRequired(FileUnavailable):
+    """The content has a password and the link brings none, or a wrong one.
+    resolve_folder() lets this one out, so the reason can be shown."""
+
+    def __init__(self, wrong=False):
+        super().__init__("La contraseña no es correcta" if wrong else
+                         "Tiene contraseña: agrega ?password=la-contraseña al final del enlace")
 
 
 class RateLimited(Exception):

@@ -17,19 +17,26 @@ challenge).
 
 A folder (`/f/<slug>`) lists 24 files per page and repeats its subfolders on
 every page. Checked against real public folders, with and without subfolders.
+
+Protected content (`?password=...` in the link) shows a form on every page
+until it's answered; from then on the session's cookies give access, to the
+download API too.
 """
+import base64
 import html
 import re
+import time
 from urllib.parse import quote
 
 import requests
 
 from ..config import TIMEOUT
-from ..core.base import SiteProvider, FileUnavailable
+from ..core.base import SiteProvider, FileUnavailable, PasswordRequired, keep_password, split_password
 from ..core.registry import register
 from ..ui import console
 
-API_V2 = "https://filester.me/v2/api/public/download"
+BASE   = "https://filester.me"
+API_V2 = f"{BASE}/v2/api/public/download"
 USER_AGENT = "Mozilla/5.0"
 
 FILE_URL_RE   = re.compile(r'filester\.(?:me|gg|si)/d/([A-Za-z0-9]+)', re.I)
@@ -46,6 +53,8 @@ FILE_ITEM_RE = re.compile(
 PAGE_LINK_RE = re.compile(r'\?page=(\d+)"[^>]*class="page-link"')
 SUBFOLDER_RE = re.compile(r'href="/f/([A-Za-z0-9]+)"[^>]*class="subfolder-item"')
 SHA256_RE    = re.compile(r'SHA-256</span>\s*<span[^>]*>\s*([0-9a-f]{64})', re.I)
+PASSWORD_FORM_RE = re.compile(
+    r'<form[^>]*id="password-form"[^>]*action="(?P<action>/[^"]+)".*?id="nonce"[^>]*value="(?P<nonce>[^"]+)"', re.S)
 TITLE_RE     = re.compile(r'property="og:title" content="([^"]*)"')
 
 
@@ -66,58 +75,93 @@ class FilesterProvider(SiteProvider):
         if not line or line.startswith("#"):
             return None
         m = FILE_URL_RE.search(line)
-        return m.group(1) if m else None
+        return keep_password(m.group(1), line) if m else None
 
     def extract_folder_id(self, line):
         line = line.strip()
         if not line or line.startswith("#"):
             return None
         m = FOLDER_URL_RE.search(line)
-        return m.group(1) if m else None
+        return keep_password(m.group(1), line) if m else None
+
+    @staticmethod
+    def _open(site_id):
+        """(http, slug, password): protected content needs its own cookies."""
+        slug, password = split_password(site_id)
+        return requests.Session() if password else requests, slug, password
+
+    def _page(self, http, path, password, page=1, proxies=None):
+        """HTML of a file's or folder's page, giving the password if asked."""
+        def get():
+            r = http.get(BASE + path, params={"page": page} if page > 1 else None,
+                         headers={"User-Agent": USER_AGENT}, proxies=proxies, timeout=TIMEOUT)
+            r.raise_for_status()
+            return r.text
+
+        text = get()
+        form = PASSWORD_FORM_RE.search(text)
+        if not form:
+            return text
+        if not password:
+            raise PasswordRequired()
+        answer = f"{password}|{int(time.time() * 1000)}|{form['nonce']}"
+        r = http.post(BASE + form["action"], proxies=proxies, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT},
+                      data={"nonce": form["nonce"], "password": base64.urlsafe_b64encode(answer.encode()).decode()})
+        r.raise_for_status()
+        if PASSWORD_FORM_RE.search(r.text):
+            raise PasswordRequired(wrong=True)
+        return get()
 
     def resolve_folder(self, folder_id):
         try:
-            title, files = self._list(folder_id, None, {folder_id})
+            http, slug, password = self._open(folder_id)
+            title, files = self._list(http, slug, password, None, {slug})
+        except PasswordRequired:
+            raise
         except Exception as e:
             # Nothing rather than half of it: it would pass for the whole folder.
             console.print(f"[red]✗ Error resolving Filester folder {folder_id}: {e}[/red]")
             return []
-        return self._listed(folder_id, title, files)
+        added = folder_id[len(slug):]  # the files need the password as well
+        return self._listed(folder_id, title, [(fid + added, name, size) for fid, name, size in files])
 
-    def _list(self, folder_id, prefix, seen):
+    def _list(self, http, slug, password, prefix, seen):
         """(title, [(slug, name, size)]) of a folder with its subfolders,
         whose name goes in front of the files' like on Gofile."""
         files, subfolders, title, page = [], [], "", 1
         while True:
-            r = requests.get(f"https://filester.me/f/{folder_id}", params={"page": page} if page > 1 else None,
-                             headers=self.request_headers(folder_id), timeout=TIMEOUT)
-            r.raise_for_status()
+            text = self._page(http, f"/f/{slug}", password, page)
             if page == 1:
-                m = TITLE_RE.search(r.text)
+                m = TITLE_RE.search(text)
                 title = html.unescape(m.group(1)).strip() if m else ""
-                subfolders = SUBFOLDER_RE.findall(r.text)
+                subfolders = SUBFOLDER_RE.findall(text)
                 here = "" if prefix is None else f"{prefix} - {title}" if prefix else title
-            for m in FILE_ITEM_RE.finditer(r.text):
+            for m in FILE_ITEM_RE.finditer(text):
                 name = html.unescape(m.group("name"))
                 files.append((m.group("slug1") or m.group("slug2"),
                               f"{here} - {name}" if here else name, int(m.group("size"))))
             # Every page also links back to the previous one.
-            if not any(int(n) > page for n in PAGE_LINK_RE.findall(r.text)):
+            if not any(int(n) > page for n in PAGE_LINK_RE.findall(text)):
                 break
             page += 1
         for sub in subfolders:
             if sub not in seen:
                 seen.add(sub)
-                files += self._list(sub, here, seen)[1]
+                files += self._list(http, sub, password, here, seen)[1]
         return title, files
 
     def download_url(self, file_id, proxies=None):
-        r = requests.post(API_V2, json={"file_slug": file_id},
+        http, slug, password = self._open(file_id)
+        if password:
+            self._page(http, f"/d/{slug}", password, proxies=proxies)
+        r = http.post(API_V2, json={"file_slug": slug},
                            headers={**self.request_headers(file_id),
                                     "Accept": "application/json", "Content-Type": "application/json"},
                            proxies=proxies, timeout=TIMEOUT)
         if r.status_code == 404:
             raise FileUnavailable("Archivo no encontrado en Filester (borrado o link inválido)")
+        if r.status_code == 403 and "E2007" in r.text:  # its code for protected files
+            raise PasswordRequired()
         r.raise_for_status()
         data = r.json()
         if not data.get("success"):
@@ -134,9 +178,9 @@ class FilesterProvider(SiteProvider):
 
     def expected_hash(self, file_id):
         try:
-            r = requests.get(self.file_url(file_id), headers=self.request_headers(file_id), timeout=TIMEOUT)
-            m = SHA256_RE.search(r.text)
-        except requests.RequestException:
+            http, slug, password = self._open(file_id)
+            m = SHA256_RE.search(self._page(http, f"/d/{slug}", password))
+        except (requests.RequestException, PasswordRequired):
             return None
         return m.group(1) if m else None
 

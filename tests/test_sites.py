@@ -1,10 +1,11 @@
 """What each site module makes of the site's answers, without the network."""
+import hashlib
 from types import SimpleNamespace
 
 import pytest
 
 from proxy_downloader.sites import filester, gofile, mediafire
-from proxy_downloader.core import registry
+from proxy_downloader.core import PasswordRequired, registry
 
 
 def answer(text="", data=None, status=200):
@@ -86,3 +87,24 @@ def test_gofile_renews_its_account_and_reads_every_page(monkeypatch):
 def test_other_addresses_of_the_same_sites(url, site, file_id):
     provider = registry.detect(url)
     assert (provider.name, provider.extract_file_id(url)) == (site, file_id)
+
+
+def test_gofile_password_goes_with_the_link(monkeypatch):
+    asked = []
+
+    def get(url, params, **kwargs):
+        asked.append((url.rsplit("/", 1)[1], params.get("password")))
+        status = "passwordOk" if params.get("password") else "passwordRequired"
+        return answer(data={"status": "ok", "data": {
+            "type": "folder", "id": "u", "name": "Fotos", "passwordStatus": status,
+            "children": {"f1": {"type": "file", "id": "f1", "name": "1.jpg", "size": 1}}}})
+    monkeypatch.setattr(gofile.requests, "get", get)
+    site = gofile.GofileProvider()
+    site._token = "t"
+
+    folder = site.extract_folder_id("https://gofile.io/d/AbC?password=hola")
+
+    assert site.resolve_folder(folder) == [("f1?password=hola", "1.jpg")]
+    assert asked == [("AbC", hashlib.sha256(b"hola").hexdigest())]
+    with pytest.raises(PasswordRequired):
+        site.resolve_folder(site.extract_folder_id("https://gofile.io/d/AbC"))

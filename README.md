@@ -99,8 +99,15 @@ individuales se van marcando `# [OK]` / `# [FAILED]` como siempre.
 >   un link que resulta ser carpeta falla con un mensaje claro pidiendo `-F`
 >   (y viceversa no aplica: `-F` sobre un archivo suelto lo baja igual). La
 >   subcarpeta lleva el nombre de la carpeta en Gofile; si no tiene nombre,
->   los archivos van directo a la carpeta de salida. No soporta contenido
->   con contraseña.
+>   los archivos van directo a la carpeta de salida.
+> - Las carpetas y archivos con contraseña de **Gofile** y **Filester** se
+>   bajan agregando `?password=la-contraseña` al final del link. Queda guardada
+>   junto con el link en `state/`.
+> - Al terminar cada archivo se compara con el hash que publica el sitio
+>   (Pixeldrain, Mediafire, Gofile y Filester). Si no coincide se vuelve a
+>   bajar, hasta 3 veces. Bunkr no publica hash: ahí solo se compara el tamaño.
+> - Las subcarpetas de Gofile, Mediafire y Filester se incluyen, con su nombre
+>   delante del de cada archivo ("Fotos - 1.jpg").
 > - FileDitch no tiene carpetas — solo `-f`. Cada link pide resolver un
 >   desafío proof-of-work (hashcash: buscar un nonce cuyo SHA-256 tenga N
 >   bits en cero) antes de entregar el link real, firmado y con expiración
@@ -114,13 +121,11 @@ individuales se van marcando `# [OK]` / `# [FAILED]` como siempre.
 >   (`/v2/api/public/download`, mismo CDN pero forma de URL distinta) que
 >   no pasa por ese bloqueo — verificado en vivo (HEAD, GET y Range, todos
 >   con bytes reales, sin desafío) contra un archivo subido de verdad. El
->   listado de carpetas (`/f/<id>`, paginado) sale del mismo repo de
->   referencia pero no se pudo probar en vivo contra una carpeta real
->   (necesitaría una cuenta paga/registrada) — avisá si una carpeta de
->   verdad se porta raro.
+>   listado de carpetas (`/f/<id>`, paginado) está probado con carpetas
+>   públicas reales, con y sin subcarpetas.
 > - Bunkr cambia/agrega dominios espejo seguido (bunkr.si, .sk, .ph, .cr...)
 >   para esquivar bloqueos, así que la detección no usa una lista fija de
->   dominios — acepta cualquier host cuyo nombre sea literalmente "bunkr"
+>   dominios — acepta cualquier host cuyo nombre sea "bunkr", "bunkrr", etc.
 >   (cualquier TLD). El link real de descarga sale en dos pasos (CDN +
 >   firma con token que expira), resueltos de cero en cada intento, igual
 >   que Mediafire/FileDitch.

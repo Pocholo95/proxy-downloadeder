@@ -34,7 +34,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from ..core import registry
+from ..core import PasswordRequired, registry
 from ..ui import console
 from ..utils import folder_dir, folder_dir_name, is_same_file, sanitize_filename
 from . import download_history
@@ -351,6 +351,8 @@ class WatcherManager:
         self._checking.add(wid)
         try:
             result = self._resolve_new(w)
+        except PasswordRequired as e:
+            result = {"error": str(e)}
         except Exception as e:
             result = {"error": f"{type(e).__name__}: {e}"}
         finally:

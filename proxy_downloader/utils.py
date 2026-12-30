@@ -24,6 +24,7 @@ def folder_dir_name(folder_id):
     """Directory name for a remote folder id. Bunkr ids look like
     "bunkr.si:abc", which Windows rejects; elsewhere the id is kept as is so
     folders downloaded by earlier versions are still found."""
+    folder_id = folder_id.partition("?password=")[0]
     return sanitize_filename(folder_id) if os.name == "nt" else folder_id
 
 
