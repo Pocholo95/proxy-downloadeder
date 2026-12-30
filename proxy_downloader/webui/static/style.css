@@ -279,9 +279,11 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
 .dup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .dup-scan, .dup-head { display: flex; align-items: center; gap: 14px; }
 .dup-scan { padding: 14px; border: 1px solid var(--line); border-radius: var(--r-s); }
+.dup-deep { margin-top: 10px; }
 .dup-head { justify-content: space-between; flex-wrap: wrap; }
 .dup-group { border: 1px solid var(--line); border-radius: var(--r-s); overflow: hidden; }
 .dup-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.dup-note { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: .9rem; }
 .dup-item + .dup-item { border-top: 1px solid var(--line); }
 .dup-item.marked { background: color-mix(in srgb, var(--bad) 14%, var(--surface)); }
 .dup-thumb { flex: none; display: grid; place-items: center; width: 96px; aspect-ratio: 16 / 9; padding: 0; border: 0; border-radius: var(--r-s); background: var(--bg); color: var(--muted); overflow: hidden; }

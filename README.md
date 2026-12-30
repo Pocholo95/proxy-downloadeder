@@ -284,6 +284,13 @@ borra nada por su cuenta: tú marcas qué copias sobran y una siempre se queda. 
 (`vdf-cli`, AGPL-3.0), un programa aparte que ya viene en el `Dockerfile`; fuera
 de Docker hay que instalarlo. En x64 pide un procesador con SSE4.2 y POPCNT.
 
+**Búsqueda profunda con IA** (apagada de fábrica) añade las copias espejadas,
+recortadas de imagen o editadas. Corre en el procesador, no en la GPU, y sin
+mandar nada fuera; la primera vez descarga unos 35 MB a `state/duplicates/VDF/`.
+Los grupos que encontró la IA llevan un aviso y no se marcan en bloque. Un video
+entra en un grupo solo si se parece a todos los demás: una copia muy editada puede
+faltar hasta que quites las otras y busques de nuevo.
+
 En Vigiladas, cada carpeta muestra su último hallazgo aunque las revisiones
 siguientes no traigan nada, y al desplegarla, los anteriores con el estado de
 cada archivo. Se guardan en `state/watchers.json` (hasta 50 por carpeta); los

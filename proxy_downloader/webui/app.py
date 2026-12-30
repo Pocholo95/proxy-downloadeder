@@ -613,7 +613,7 @@ def api_duplicates():
 def api_scan_duplicates():
     data = request.get_json(silent=True) or {}
     try:
-        duplicate_finder.start(data.get("path", ""))
+        duplicate_finder.start(data.get("path", ""), deep=data.get("deep") is True)
     except files_api.UnsafePath:
         return jsonify({"error": "invalid path"}), 400
     except FileNotFoundError:

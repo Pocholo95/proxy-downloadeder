@@ -66,7 +66,10 @@ def parse_groups(raw, root, unfinished=()):
             })
         if len(items) > 1:
             items.sort(key=lambda i: (_pixels(i["resolution"]), i["bitrate"], i["size"]), reverse=True)
-            groups.append({"id": group["GroupId"], "items": items})
+            # Something in it only the AI found alike, which is less certain.
+            # vdf-cli doesn't flag every file of such a group.
+            ai = any("AiMatched" in (it.get("Flags") or "") for it in group["Items"])
+            groups.append({"id": group["GroupId"], "ai": ai, "items": items})
     groups.sort(key=lambda g: sum(i["size"] for i in g["items"][1:]), reverse=True)
     return groups
 
@@ -91,7 +94,9 @@ class DuplicateFinder:
         with self._lock:
             return dict(self.state)
 
-    def start(self, rel=""):
+    def start(self, rel="", deep=False):
+        """`deep` adds vdf-cli's AI pass, on the CPU, for mirrored, cropped or
+        edited copies. It downloads about 35 MB the first time."""
         target = files.safe_path(self.root, rel)
         if not target.is_dir():
             raise FileNotFoundError(str(target))
@@ -104,7 +109,9 @@ class DuplicateFinder:
             root = self.root.resolve()
             self.state = {"status": "running", "error": None, "percent": 0, "done": 0, "total": 0,
                           "path": "" if target == root else target.relative_to(root).as_posix()}
-        threading.Thread(target=self._run, args=(target,), daemon=True).start()
+            if deep:
+                self.state["deep"] = True
+        threading.Thread(target=self._run, args=(target, deep), daemon=True).start()
 
     def cancel(self):
         with self._lock:
@@ -131,7 +138,7 @@ class DuplicateFinder:
             else:
                 proc.kill()
 
-    def _command(self, target, out, unfinished):
+    def _command(self, target, out, unfinished, deep=False):
         # A scan can take hours on a hard disk: one file at a time, and
         # everything else goes first.
         low = [*(["nice", "-n", "19"] if shutil.which("nice") else []),
@@ -139,9 +146,11 @@ class DuplicateFinder:
         return [*low, VDF_BIN, "scan-and-compare", "--include", str(target), "--db", str(self.dir),
                 "--settings", str(self.dir / "settings.json"), "--checkpoint-interval", "1",
                 "--parallelism", "1", "--matching-parallelism", "1", "--format", "json", "--output", str(out),
+                # The default is 94; a copy cropped to 80 % scored 92.8.
+                *(["--ai-matching", "--ai-percent", "92"] if deep else []),
                 *(a for p in unfinished for a in ("--exclude", str(p)))]
 
-    def _run(self, target):
+    def _run(self, target, deep):
         out = self.dir / "vdf.json"
         status, error = "done", None
         try:
@@ -149,9 +158,12 @@ class DuplicateFinder:
             out.unlink(missing_ok=True)
             (self.dir / "settings.json").write_text(json.dumps(SETTINGS))
             unfinished = [Path(p).resolve() for p in self.unfinished()]
-            # .NET won't start without libicu unless told to do without it.
-            env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"}
-            proc = subprocess.Popen(self._command(target, out, unfinished), env=env, stdin=subprocess.DEVNULL,
+            # .NET won't start without libicu unless told to do without it. The
+            # other two make it keep its log and AI files in the state folder
+            # instead of next to the program, where an update would lose them.
+            env = {**os.environ, "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1",
+                   "DOTNET_RUNNING_IN_CONTAINER": "true", "XDG_STATE_HOME": str(self.dir)}
+            proc = subprocess.Popen(self._command(target, out, unfinished, deep), env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                     errors="replace", start_new_session=True)  # text mode also splits on its \r
             with self._lock:
@@ -170,6 +182,9 @@ class DuplicateFinder:
                     last = line.rpartition("    ")[2].strip() or last
                 elif line.strip() and not line.lstrip().startswith("at "):
                     last = line.strip()
+                    if "AI components" in last:
+                        with self._lock:
+                            self.state["downloading"] = "Downloading" in last
             code = proc.wait()
             if self._cancel:
                 status = "cancelled"

@@ -65,3 +65,14 @@ def test_failed_scan_keeps_the_last_results(finder):
     assert len(finder.results()["groups"]) == 1
     with pytest.raises(files.UnsafePath):
         finder.start("../")
+
+
+def test_deep_scan_turns_the_ai_on_only_when_asked(finder):
+    seen = []
+    command = finder._command
+    finder._command = lambda *a: seen.append(command(*a)) or seen[-1]
+    for deep in (False, True):
+        finder.start(deep=deep)
+        wait_for(lambda: finder.status()["status"] == "done")
+    assert ["--ai-matching" in cmd for cmd in seen] == [False, True]
+    assert finder.status()["deep"]

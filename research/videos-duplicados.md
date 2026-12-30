@@ -15,4 +15,5 @@ Fecha: 2026-12-29
 - Motor propio (duración + hash de frames): control total / mucho más trabajo y pruebas.
 ## Decisión y por qué
 `vdf-cli` como programa aparte. Probado con videos de muestra: agrupa un 720p con su copia a 360p y no mezcla los distintos.
-Sin libicu no arranca: hay que definir `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`. IA y clips recortados quedan fuera por ahora.
+Sin libicu no arranca: hay que definir `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`. Clips recortados quedan fuera por ahora.
+IA opcional (DINOv2, solo CPU) con umbral 92: encontró copias espejadas, con otro color y recortadas al 80 %, sin mezclar 5 videos sintéticos distintos. Falta medirla con videos reales.

@@ -22,6 +22,7 @@ export function openDuplicates(path, onDeleted) {
   let results = null;
   let limit = PAGE;
   let deleting = false;
+  let deep = false;
 
   const all = () => results?.groups.flatMap((g) => g.items) || [];
 
@@ -50,19 +51,21 @@ export function openDuplicates(path, onDeleted) {
     const pick = all().filter((i) => marked.has(i.path));
     patch(body, html`
       <div class="dup-scan" data-key="scan">${busy ? html`
-        <div class="task-main"><div>${scan.status === "cancelling" ? "Cancelando…" : `Buscando en ${place(scan.path)}`}</div>
-          <div class="facts"><span>${scan.total ? `${scan.done} de ${plural(scan.total, "video", "videos")}` : "Leyendo las carpetas"}</span></div>
+        <div class="task-main"><div>${scan.status === "cancelling" ? "Cancelando…" : `${scan.deep ? "Búsqueda profunda" : "Buscando"} en ${place(scan.path)}`}</div>
+          <div class="facts"><span>${scan.total ? `${scan.done} de ${plural(scan.total, "video", "videos")}` : scan.downloading ? "Descargando la IA (unos 35 MB, solo esta vez)" : "Leyendo las carpetas"}</span></div>
           <div class="bar ${scan.total ? "" : "unknown"}"><i style="width:${scan.total ? scan.percent : 100}%"></i></div></div>
         <button type="button" class="btn small" data-act="cancel" ${scan.status === "cancelling" ? "disabled" : ""}>Cancelar</button>`
       : html`<div class="task-main"><div>Buscar en ${place(path)} y sus subcarpetas</div>
           <div class="msg">La primera vez puede tardar bastante. Las siguientes solo leen los videos nuevos.</div>
+          <label class="check dup-deep"><input type="checkbox" data-ctl data-deep ${deep ? "checked" : ""}> Búsqueda profunda con IA</label>
+          <div class="msg">Encuentra también copias espejadas, recortadas o editadas. Tarda más y usa más procesador. La primera vez descarga unos 35 MB.</div>
           ${scan.status === "error" ? html`<div class="msg bad-text">${scan.error}</div>` : scan.status === "cancelled" ? html`<div class="msg">Búsqueda cancelada</div>` : ""}</div>
         <button type="button" class="btn small primary" data-act="scan" ${deleting ? "disabled" : ""}>Buscar</button>`}</div>
       ${results?.finished_at ? html`<div class="dup-head" data-key="head"><p class="muted">${groups.length
         ? `${plural(groups.length, "grupo", "grupos")} en ${place(results.path)}, ${ago(results.finished_at)}`
         : `No hay duplicados en ${place(results.path)}, ${ago(results.finished_at)}`}</p>
         ${groups.length ? html`<button type="button" class="btn small quiet" data-act="suggest" ${deleting ? "disabled" : ""}>Marcar las demás copias</button>` : ""}</div>` : ""}
-      ${groups.slice(0, limit).map((g) => html`<ul class="dup-group" data-key="${g.id}">${g.items.map((i, n) => row(g, i, n))}</ul>`)}
+      ${groups.slice(0, limit).map((g) => html`<ul class="dup-group" data-key="${g.id}">${g.ai ? html`<li class="dup-note warn-text" data-key="note">Encontrado por la IA: míralos antes de borrar</li>` : ""}${g.items.map((i, n) => row(g, i, n))}</ul>`)}
       ${groups.length > limit ? html`<button type="button" class="btn quiet" data-key="more" data-act="more">Ver ${Math.min(PAGE, groups.length - limit)} más</button>` : ""}
       ${pick.length ? html`<footer class="dup-foot" data-key="foot"><button type="button" class="btn small quiet" data-act="clear" ${deleting ? "disabled" : ""}>Quitar marcas</button>
         <button type="button" class="btn small danger" data-act="delete" ${deleting ? "disabled" : ""}>${deleting ? "Borrando…" : `Borrar ${plural(pick.length, "video", "videos")} (${bytes(pick.reduce((n, i) => n + i.size, 0))})`}</button></footer>` : ""}`);
@@ -90,13 +93,14 @@ export function openDuplicates(path, onDeleted) {
   }
 
   onAct(dlg, {
-    scan: () => attempt(async () => { ({ scan } = await post("/api/duplicates/scan", { path })); draw(); }),
+    scan: () => attempt(async () => { ({ scan } = await post("/api/duplicates/scan", { path, deep })); draw(); }),
     cancel: () => attempt(async () => { await post("/api/duplicates/cancel"); scan = { ...scan, status: "cancelling" }; draw(); }),
     more: () => { limit += PAGE; draw(); },
     clear: () => { marked.clear(); draw(); },
     suggest() {
       marked.clear();
-      for (const g of results.groups) g.items.slice(1).forEach((i) => marked.add(i.path));
+      // What only the AI matched is for the user to judge, one by one.
+      for (const g of results.groups) if (!g.ai) g.items.slice(1).forEach((i) => marked.add(i.path));
       limit = Math.max(limit, results.groups.length); // nothing marked out of sight
       draw();
     },
@@ -123,6 +127,7 @@ export function openDuplicates(path, onDeleted) {
     },
   });
   dlg.addEventListener("change", (e) => {
+    if (e.target.matches("[data-deep]")) { deep = e.target.checked; draw(); return; }
     const p = e.target.dataset.mark;
     if (!p) return;
     if (e.target.checked) marked.add(p); else marked.delete(p);
