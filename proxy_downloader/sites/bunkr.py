@@ -35,9 +35,10 @@ since Bunkr doesn't publish an API):
     (`/f|i|v/<slug>`) — the slug is an opaque id, NOT the real filename
     (confirmed against Lysagxra/BunkrDownloader: it fetches every item page
     and reads a `<h1 class="...text-subs...">` tag for the real name,
-    there's no shortcut). resolve_folder() below does the same, one extra
-    GET per item, in parallel -- otherwise every file in the album would be
-    saved on disk under its meaningless slug with no extension.
+    there's no shortcut in that listing). But the album's advanced view
+    (`?advanced=1`) carries every file, of all its pages, in a
+    `window.albumFiles` script with real name, size and slug, so
+    resolve_folder() reads that. The item-by-item way is only its fallback.
 
 None of this is bypassing real security — same access a browser gets for a
 public link, just automated; no anti-bot/PoW/CAPTCHA was hit in testing.
@@ -89,6 +90,9 @@ ITEM_TITLE_RE = re.compile(r'<h1\b[^>]*\btext-subs\b[^>]*>(.*?)</h1>', re.I | re
 TAG_RE        = re.compile(r'<[^>]+>')
 ITEM_NAME_THREADS = 12
 VALID_HREF_RE = re.compile(r'^/[fiv]/[^\s?#]+$')
+ALBUM_FILE_RE = re.compile(
+    r'\boriginal:\s*"(?P<name>(?:\\.|[^"\\])*)",\s*slug:\s*"(?P<slug>[^"]+)".*?\bsize:\s*(?P<size>\d+)', re.S)
+TITLE_RE      = re.compile(r'property="og:title" content="([^"]*)"')
 PAGINATION_RE = re.compile(r'<nav[^>]*class="[^"]*pagination[^"]*"[^>]*>(.*?)</nav>', re.S)
 PAGE_NUM_RE   = re.compile(r'\d+')
 
@@ -100,7 +104,7 @@ def _full_url(u):
 def _js_string(raw):
     """The text of a JS string literal: undoes `\\/`, `\\u0026`, etc."""
     try:
-        return json.loads(f'"{raw}"')
+        return json.loads('"' + raw.replace(r"\'", "'") + '"', strict=False)
     except ValueError:
         return raw.replace(r"\/", "/")
 
@@ -133,7 +137,7 @@ class BunkrProvider(SiteProvider):
         netloc = urlparse(low if "://" in low else f"//{low}").netloc
         host = netloc.split("@")[-1].split(":")[0]
         labels = host.split(".")
-        return len(labels) >= 2 and labels[-2] == "bunkr"
+        return len(labels) >= 2 and re.fullmatch(r"bunkr+", labels[-2]) is not None
 
     def extract_file_id(self, line):
         line = line.strip()
@@ -157,6 +161,17 @@ class BunkrProvider(SiteProvider):
             domain, album_id = folder_id.split(":", 1)
             host_page = f"https://{domain}"
             url = f"{host_page}/a/{album_id}"
+            r = requests.get(f"{url}?advanced=1", headers=self.request_headers(folder_id), timeout=TIMEOUT)
+            r.raise_for_status()
+            _, found, album = r.text.partition("window.albumFiles")
+            files = [(f"{host_page}/f/{m['slug']}", _js_string(m["name"]), int(m["size"]))
+                     for m in ALBUM_FILE_RE.finditer(album)] if found else []
+            if files:
+                title = TITLE_RE.search(r.text)
+                # Escaped twice on the page.
+                name = html.unescape(html.unescape(title.group(1))).strip() if title else ""
+                return self._listed(folder_id, name, files)
+
             items = []
             page = 1
             max_page = 1

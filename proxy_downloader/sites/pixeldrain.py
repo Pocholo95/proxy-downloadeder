@@ -7,14 +7,18 @@ from ..core.base import SiteProvider
 from ..core.registry import register
 from ..ui import console
 
-FILE_URL_RE   = re.compile(r'pixeldrain\.com/(?:u|api/file)/(?P<id>[a-zA-Z0-9_-]+)', re.I)
-FOLDER_URL_RE = re.compile(r'pixeldrain\.com/l/(?P<id>[a-zA-Z0-9_-]+)', re.I)
+# Every address of the site leads to the same files.
+DOMAINS       = ["pixeldrain.com", "pixeldrain.net", "pixeldra.in", "pixeldrain.nl",
+                 "pixeldrain.biz", "pixeldrain.tech", "pixeldrain.dev"]
+HOST          = "(?:" + "|".join(map(re.escape, DOMAINS)) + ")"
+FILE_URL_RE   = re.compile(HOST + r'/(?:u|api/file)/(?P<id>[a-zA-Z0-9_-]+)', re.I)
+FOLDER_URL_RE = re.compile(HOST + r'/l/(?P<id>[a-zA-Z0-9_-]+)', re.I)
 BARE_ID_RE    = re.compile(r'^[a-zA-Z0-9_-]+$')
 
 
 class PixeldrainProvider(SiteProvider):
     name       = "pixeldrain"
-    domains    = ["pixeldrain.com"]
+    domains    = DOMAINS
     is_default = True  # accepts bare IDs / "l:ID" with no domain in the line
 
     def extract_file_id(self, line):
@@ -24,8 +28,6 @@ class PixeldrainProvider(SiteProvider):
         m = FILE_URL_RE.search(line)
         if m:
             return m.group("id")
-        if "pixeldrain.com" in line.lower():
-            return None  # a pixeldrain.com URL we don't recognize (e.g. a folder link)
         if BARE_ID_RE.match(line):
             return line
         return None
@@ -46,8 +48,9 @@ class PixeldrainProvider(SiteProvider):
         try:
             r = requests.get(url, timeout=15)
             r.raise_for_status()
-            files = r.json().get("files", [])
-            return [(f["id"], f.get("name", f["id"])) for f in files]
+            data = r.json()
+            return self._listed(folder_id, data.get("title") or "",
+                                [(f["id"], f.get("name", f["id"]), f.get("size")) for f in data.get("files", [])])
         except Exception as e:
             console.print(f"[red]✗ Error resolving folder {folder_id}: {e}[/red]")
             return []

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from proxy_downloader.sites import filester, gofile, mediafire
+from proxy_downloader.core import registry
 
 
 def answer(text="", data=None, status=200):
@@ -73,3 +74,15 @@ def test_gofile_renews_its_account_and_reads_every_page(monkeypatch):
     monkeypatch.setattr(gofile.requests, "get", get)
 
     assert gofile.GofileProvider().resolve_folder("AbC") == [("f1", "1.jpg"), ("f2", "2.jpg")]
+
+
+@pytest.mark.parametrize("url, site, file_id", [
+    ("https://pixeldrain.net/u/abc", "pixeldrain", "abc"),
+    ("https://pixeldra.in/u/abc", "pixeldrain", "abc"),
+    ("https://filester.si/d/abc", "filester", "abc"),
+    ("https://www.mediafire.com/?abc", "mediafire", "abc"),
+    ("https://bunkrrr.org/f/abc", "bunkr", "https://bunkrrr.org/f/abc"),
+])
+def test_other_addresses_of_the_same_sites(url, site, file_id):
+    provider = registry.detect(url)
+    assert (provider.name, provider.extract_file_id(url)) == (site, file_id)
