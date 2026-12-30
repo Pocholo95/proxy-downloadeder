@@ -1,4 +1,5 @@
 // Shared helpers: safe templating, DOM patching, API calls, dialogs, formats.
+import { ownFullscreen, setupPlayer } from "./player.js";
 
 // ── Templating ───────────────────────────────────────────────────────
 // Everything interpolated into html`` is escaped. File names, video titles
@@ -153,6 +154,7 @@ const PATHS = {
   link: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
   edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z", move: "M5 12h14M13 6l6 6-6 6",
   chevron: "M9 6l6 6-6 6", plus: "M12 5v14M5 12h14", bolt: "M13 2 4 14h7l-1 8 9-12h-7z",
+  expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5", shrink: "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
   copies: "M9 9h11v11H9zM5 15H4V4h11v1",
   file: "M14 3v5h5M6 3h8l5 5v13H6z", video: "M3 6h12v12H3zM15 10l6-3v10l-6-3",
   audio: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
@@ -231,7 +233,8 @@ export function previewDialog(path, kind, list = []) {
     const src = `/api/files/preview?path=${encodeURIComponent(f.path)}`;
     dlg.querySelector("h2").textContent = f.path.split("/").pop();
     // Replaced, not patched: a player has to start over with the new file.
-    dlg.querySelector(".preview").innerHTML = String(f.kind === "video" ? html`<video src="${src}" controls autoplay></video>`
+    dlg.querySelector(".preview").innerHTML = String(f.kind === "video" ? html`<video src="${src}" controls autoplay ${ownFullscreen ? "controlslist=nofullscreen" : ""}></video>
+      ${ownFullscreen ? iconBtn("full", "expand", "Pantalla completa") : ""}`
       : f.kind === "audio" ? html`<audio src="${src}" controls autoplay></audio>` : html`<img src="${src}" alt="">`);
     if (list.length > 1) dlg.querySelector(".preview-nav span").textContent = `${at + 1} de ${list.length}`;
   };
@@ -244,6 +247,7 @@ export function previewDialog(path, kind, list = []) {
       if (e.key === "ArrowLeft") step(-1);
     });
   }
+  setupPlayer(dlg, dlg.querySelector(".preview"));
   show({ path, kind });
 }
 
