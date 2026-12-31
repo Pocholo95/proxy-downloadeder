@@ -70,3 +70,23 @@ def test_an_error_page_is_not_taken_for_the_file(tmp_path, monkeypatch):
     assert downloader.download_direct(site, "id", tmp_path, "a.bin") == (True, None)
     assert waits == [downloader.REACH_WAITS[0]]
     assert mine.read_bytes() == b"ya estaba aqui"
+
+
+def test_a_part_left_by_aria2_is_not_continued_as_if_it_had_no_gaps(tmp_path, monkeypatch):
+    data = b"0123456789"
+    (tmp_path / "a.bin.part").write_bytes(b"01\0\0\0\0\0\0")  # split download: gaps inside
+    (tmp_path / "a.bin.part.aria2").write_bytes(b"control")
+
+    def get(*args, headers, **kwargs):
+        start = int(headers.get("Range", "bytes=0-")[6:-1])
+        return SimpleNamespace(status_code=206 if start else 200, headers={},
+                               iter_content=lambda chunk_size: [data[start:]], close=lambda: None)
+    monkeypatch.setattr(downloader.requests, "head", lambda *a, **k: SimpleNamespace(
+        status_code=200, headers={"Content-Length": str(len(data))}))
+    monkeypatch.setattr(downloader.requests, "get", get)
+    site = SimpleNamespace(download_url=lambda *a, **k: "https://x/f", request_headers=lambda _: {},
+                           expected_hash=lambda _: None, postprocess=lambda *a: True)
+
+    assert downloader.download_direct_requests(site, "id", tmp_path, "a.bin")[0]
+    assert (tmp_path / "a.bin").read_bytes() == data
+    assert [f.name for f in tmp_path.iterdir()] == ["a.bin"]

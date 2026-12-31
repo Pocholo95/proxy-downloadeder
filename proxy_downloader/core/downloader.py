@@ -55,6 +55,17 @@ def _pause(seconds, cancel_event):
         raise Cancelled()
 
 
+def _resume_point(tmp):
+    """How much of the .part can be continued from its end. One that aria2 left
+    unfinished has gaps (it fetches several pieces at once), and only aria2
+    knows where: it's started over."""
+    control = Path(f"{tmp}.aria2")
+    if control.exists():
+        tmp.unlink(missing_ok=True)
+        control.unlink()
+    return tmp.stat().st_size if tmp.exists() else 0
+
+
 def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SPEED_KB, hint_name=None,
                    progress_cb=None, cancel_event=None):
     """Download a file through the rotating proxy pool, with unlimited retries,
@@ -85,7 +96,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
         report("done", filename=fname, path=str(filepath))
         return True, None
 
-    resume_from = tmp.stat().st_size if (tmp and tmp.exists()) else 0
+    resume_from = _resume_point(tmp) if tmp else 0
     if resume_from:
         console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
 
@@ -96,7 +107,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
             return False, "cancelled"
         attempt += 1
         if tmp:
-            resume_from = tmp.stat().st_size if tmp.exists() else 0
+            resume_from = _resume_point(tmp)
         proxy = proxy_pool.get_next(cancel_event)
         if not proxy:
             if cancel_event is not None and cancel_event.is_set():
@@ -140,7 +151,7 @@ def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SP
                 filepath = Path(output_dir) / fname
                 tmp      = Path(str(filepath) + ".part")
                 report("resolving", filename=fname)  # the caller may stop it over the name
-                resume_from = tmp.stat().st_size if tmp.exists() else 0
+                resume_from = _resume_point(tmp)
                 if resume_from:
                     console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
 
@@ -345,7 +356,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
         report("done", filename=fname, path=str(filepath))
         return True, None
 
-    resume_from = tmp.stat().st_size if (tmp and tmp.exists()) else 0
+    resume_from = _resume_point(tmp) if tmp else 0
     if resume_from:
         console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
 
@@ -355,7 +366,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
             return False, "cancelled"
         attempt += 1
         if tmp:
-            resume_from = tmp.stat().st_size if tmp.exists() else 0
+            resume_from = _resume_point(tmp)
 
         console.print(f"  [dim]→ [Attempt {attempt}] direct[/dim]")
         report("resolving", attempt=attempt, filename=fname)
@@ -393,7 +404,7 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
                 filepath = Path(output_dir) / fname
                 tmp      = Path(str(filepath) + ".part")
                 report("resolving", filename=fname)  # the caller may stop it over the name
-                resume_from = tmp.stat().st_size if tmp.exists() else 0
+                resume_from = _resume_point(tmp)
                 if resume_from:
                     console.print(f"  [cyan]↻ Found .part — will resume from {resume_from/(1024*1024):.2f} MB[/cyan]")
 
