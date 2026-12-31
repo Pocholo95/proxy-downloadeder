@@ -229,7 +229,7 @@ const tone = (s) => ({ done: "ok", optimizing: "ok", skipped: "ok", failed: "bad
 // known, progress counts files instead of bytes (and there is no ETA).
 const UNFINISHED = ["queued", "connecting", "running", "downloading"];
 const sizesPending = (t) => !!t.children?.some((c) => !c.total && UNFINISHED.includes(c.status));
-const byFiles = (t) => t.children.reduce((n, c) => n + (UNFINISHED.includes(c.status) ? (c.total ? c.done / c.total : 0) : 1), 0) / t.children.length;
+const byFiles = (t) => t.children.reduce((n, c) => n + (UNFINISHED.includes(c.status) ? (c.total ? Math.min(1, c.done / c.total) : 0) : 1), 0) / t.children.length;
 const pct = (t) => (t.status === "done" || t.status === "skipped" ? 100 : sizesPending(t) ? Math.floor(byFiles(t) * 100) : t.total ? Math.min(100, Math.floor((t.done / t.total) * 100)) : 0);
 
 function bar(t, live) {

@@ -32,10 +32,27 @@ class Cancelled(Exception):
 MAX_BAD_HASHES = 3
 BAD_HASH = "Llega dañado: no coincide con el hash que publica el sitio"
 
-# Seconds to wait before asking again for a file whose server can't be reached:
-# a DNS that didn't answer or a dropped connection tends to be back shortly.
-REACH_WAITS = (3, 10, 20)
+# Seconds to wait before asking again for a file whose server can't be reached
+# or is refusing requests for now: it tends to be back shortly.
+REACH_WAITS = (3, 10, 20, 40, 60)
 UNREACHABLE = "No se pudo conectar con el servidor del archivo; puede ser algo pasajero, reintenta en un rato"
+BUSY_STATUSES = {429, 500, 502, 503, 504}
+
+
+class ServerBusy(Exception):
+    """The server refuses for now (too many requests, overloaded). What it
+    answers is an error page: its length says nothing about the file."""
+
+    def __init__(self, status):
+        super().__init__(f"El servidor del archivo está saturado (HTTP {status}); reintenta en un rato "
+                         "o baja menos archivos a la vez de este sitio")
+
+
+def _pause(seconds, cancel_event):
+    if cancel_event is None:
+        time.sleep(seconds)
+    elif cancel_event.wait(seconds):
+        raise Cancelled()
 
 
 def download_file(provider, file_id, proxy_pool, output_dir, min_speed_kb=MIN_SPEED_KB, hint_name=None,
@@ -356,6 +373,8 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
                 report("failed", message=f"HTTP {r.status_code}")
                 return False, r.status_code
 
+            if r.status_code in BUSY_STATUSES:
+                raise ServerBusy(r.status_code)
             if r.status_code not in (200, 206):
                 console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
                 stall += 1
@@ -412,6 +431,8 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
             # confirmed completion rather than an error (see the total_size
             # == 0 branch below for why a confirmation round exists at all).
             range_exhausted = r.status_code == 416 and resume_from > 0
+            if r.status_code in BUSY_STATUSES:
+                raise ServerBusy(r.status_code)
             if not range_exhausted and r.status_code not in (200, 206):
                 console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
                 stall += 1
@@ -533,6 +554,18 @@ def download_direct_requests(provider, file_id, output_dir, hint_name=None,
             stall += 1
             console.print(f"  [yellow]⚠  {e}[/yellow]")
             report("retry", filename=fname, message=str(e))
+        except ServerBusy as e:
+            stall += 1
+            console.print(f"  [yellow]⚠  {e}[/yellow]")
+            if stall >= DIRECT_MAX_ATTEMPTS:
+                report("failed", filename=fname, message=str(e))
+                return False, None
+            report("retry", filename=fname, message=str(e))
+            try:
+                _pause(REACH_WAITS[stall - 1], cancel_event)
+            except Cancelled:
+                report("cancelled", filename=fname)
+                return False, "cancelled"
         except FileUnavailable as e:
             console.print(f"  [red]✗ File unavailable: {e}[/red]")
             report("failed", filename=fname, message=str(e))
@@ -574,39 +607,65 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
 
     See `download_file` for what `progress_cb`/`cancel_event` do — both
     purely additive, the CLI never passes them."""
+    furthest = 0
+    advanced = False
+
     def report(status, **info):
+        nonlocal furthest, advanced
+        if info.get("bytes_done", 0) > furthest:
+            advanced = furthest > 0 or advanced
+            furthest = info["bytes_done"]
         if progress_cb:
             progress_cb(status, **info)
 
+    tries, connections = 0, 4
+    while True:
+        try:
+            return _direct_attempt(provider, file_id, output_dir, hint_name, report, cancel_event, connections)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, ServerBusy) as e:
+            console.print(f"  [yellow]⚠  {e}[/yellow]")
+            message = str(e) if isinstance(e, ServerBusy) else UNREACHABLE
+            if isinstance(e, ServerBusy):
+                connections = 1  # ask less of it from now on
+            if advanced:
+                tries, advanced = 0, False
+            if tries == len(REACH_WAITS):
+                console.print(f"  [red]✗ {message}[/red]")
+                report("failed", message=message)
+                return False, None
+            report("retry", message=message)
+            try:
+                _pause(REACH_WAITS[tries], cancel_event)
+            except Cancelled:
+                report("cancelled", filename=hint_name)
+                return False, "cancelled"
+            tries += 1
+
+
+def _direct_attempt(provider, file_id, output_dir, hint_name, report, cancel_event, connections):
+    """One go of download_direct(). Raises ServerBusy or requests' own
+    connection errors when it's worth trying again."""
     try:
         if cancel_event is not None and cancel_event.is_set():
             report("cancelled", filename=hint_name)
             return False, "cancelled"
-        for wait in (*REACH_WAITS, None):
-            try:
-                url = provider.download_url(file_id)
-                if not url:
-                    console.print("  [red]✗ El sitio no devolvió un link de descarga[/red]")
-                    report("failed", message="No download URL")
-                    return False, None
-                headers = provider.request_headers(file_id)
-                report("resolving", filename=hint_name)
-                r = requests.head(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
-                break
-            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-                console.print(f"  [yellow]⚠  {e}[/yellow]")
-                if wait is None:
-                    raise DownloadError(UNREACHABLE) from e
-                report("retry", filename=hint_name, message=UNREACHABLE)
-                if cancel_event is None:
-                    time.sleep(wait)
-                elif cancel_event.wait(wait):
-                    raise Cancelled()
+        url = provider.download_url(file_id)
+        if not url:
+            console.print("  [red]✗ El sitio no devolvió un link de descarga[/red]")
+            report("failed", message="No download URL")
+            return False, None
+        headers = provider.request_headers(file_id)
+        report("resolving", filename=hint_name)
+        r = requests.head(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
         if r.status_code in PERMANENT_FAIL:
             console.print(f"  [red]✗ HTTP {r.status_code}[/red]")
             report("failed", message=f"HTTP {r.status_code}")
             return False, r.status_code
-        total_size = int(r.headers.get("Content-Length", 0))
+        if r.status_code in BUSY_STATUSES:
+            raise ServerBusy(r.status_code)
+        # Any other error (a server that doesn't take HEAD) leaves the size
+        # unknown: its length is the error page's.
+        total_size = int(r.headers.get("Content-Length", 0)) if r.status_code == 200 else 0
         cd    = r.headers.get("Content-Disposition", "")
         fname = sanitize_filename(hint_name or provider.suggest_filename(file_id) or filename_from_header(cd) or f"{file_id}.bin")
         fpath = Path(output_dir) / fname
@@ -649,13 +708,16 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
                 report("downloading", filename=fname, bytes_done=done,
                        total=known_total[0], speed_kb=speed_kb)
 
-            status, msg = aria2.fetch(url, tmp, headers=headers, on_progress=on_progress,
-                                       cancel_event=cancel_event)
+            status, msg = aria2.fetch(url, tmp, headers=headers, connections=connections,
+                                       on_progress=on_progress, cancel_event=cancel_event)
 
         if status == "cancelled":
             raise Cancelled()
         if status != "done":
             console.print(f"  [red]✗ aria2: {msg}[/red]")
+            code = re.search(r"status=(\d{3})", msg or "")
+            if code and int(code[1]) in BUSY_STATUSES:
+                raise ServerBusy(int(code[1]))
             report("failed", message=msg or "aria2 download failed")
             return False, None
 
@@ -692,6 +754,14 @@ def download_direct(provider, file_id, output_dir, hint_name=None, progress_cb=N
         return False, "cancelled"
     except FileUnavailable as e:
         console.print(f"  [red]✗ File unavailable: {e}[/red]")
+        report("failed", message=str(e))
+        return False, None
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, ServerBusy):
+        raise
+    except requests.exceptions.HTTPError as e:  # from the site's own pages
+        if e.response is not None and e.response.status_code in BUSY_STATUSES:
+            raise ServerBusy(e.response.status_code) from e
+        console.print(f"  [red]✗ {e}[/red]")
         report("failed", message=str(e))
         return False, None
     except RateLimited as e:

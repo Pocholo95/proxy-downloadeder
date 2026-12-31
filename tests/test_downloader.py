@@ -54,3 +54,19 @@ def test_a_server_that_cannot_be_reached_is_asked_again(tmp_path, monkeypatch, c
     assert ok is (cuts == 1)
     assert len(asked) == (2 if ok else len(downloader.REACH_WAITS) + 1)
     assert reports[-1] == (("done", None) if ok else ("failed", downloader.UNREACHABLE))
+
+
+def test_an_error_page_is_not_taken_for_the_file(tmp_path, monkeypatch):
+    """A busy server's 503 says 166 bytes: that's its page, not the file."""
+    mine = tmp_path / "a.bin"
+    mine.write_bytes(b"ya estaba aqui")
+    answers = [SimpleNamespace(status_code=503, headers={"Content-Length": "5"}),
+               SimpleNamespace(status_code=200, headers={"Content-Length": "14"})]
+    waits = []
+    monkeypatch.setattr(downloader.requests, "head", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(downloader.time, "sleep", waits.append)
+    site = SimpleNamespace(download_url=lambda *a, **k: "https://x/f", request_headers=lambda _: {})
+
+    assert downloader.download_direct(site, "id", tmp_path, "a.bin") == (True, None)
+    assert waits == [downloader.REACH_WAITS[0]]
+    assert mine.read_bytes() == b"ya estaba aqui"

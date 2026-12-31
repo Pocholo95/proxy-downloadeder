@@ -274,6 +274,8 @@ class BunkrProvider(SiteProvider):
 
         sign = requests.get(self._sign_url, params={"path": media_path},
                              headers={"User-Agent": USER_AGENT}, proxies=proxies, timeout=TIMEOUT)
+        if sign.status_code == 429 or sign.status_code >= 500:
+            sign.raise_for_status()  # busy: worth asking again
         if sign.status_code != 200:
             return None
         sig = sign.json()
