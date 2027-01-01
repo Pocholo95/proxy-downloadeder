@@ -141,17 +141,6 @@ def api_download_settings():
     return jsonify({"max": manager.max_downloads, "speed_kb": manager.speed_limit_kb, "paused": manager.paused})
 
 
-@app.post("/api/sites/<name>/aria2")
-def api_set_site_aria2(name):
-    data = request.get_json(silent=True) or {}
-    action = data.get("action")
-    try:
-        manager.set_site_aria2(name, action)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-    return jsonify({"ok": True})
-
-
 @app.get("/api/history")
 def api_list_history():
     entries = download_history.list_all(STATE_DIR)

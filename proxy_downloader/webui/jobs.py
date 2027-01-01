@@ -38,7 +38,7 @@ from ..cli import _resolve_folder_jobs, _job_uses_proxy, FOLDER_LABEL_RE
 from ..config import MIN_SPEED_KB
 from ..core import PasswordRequired, registry
 from ..core.speed import limiter
-from ..core.downloader import Cancelled, download_file, download_direct, download_direct_requests
+from ..core.downloader import Cancelled, download_file, download_direct
 from .. import proxy_sources
 from ..ui import console
 from ..utils import sanitize_filename
@@ -56,15 +56,6 @@ SAVE_EVERY = 1
 POOL_IDLE = 600
 MAX_DOWNLOADS = 20
 MIN_LIMIT_KB = 10
-
-
-def _wants_aria2(provider):
-    """Same override-then-default precedence as _job_uses_proxy(), for
-    use_aria2_by_default -- only meaningful on the no-proxy/direct path
-    (aria2 has no way to hop proxies mid-download, so the proxy-rotation
-    path is always plain `requests` regardless of this)."""
-    override = site_prefs.get_aria2_override(provider.name)
-    return provider.use_aria2_by_default if override is None else override
 
 
 def _clean_max(value):
@@ -333,15 +324,13 @@ class JobManager:
     # ── site config (mirrors cli.py --list-sites / --enable-proxy) ──
     def _ensure_config_files(self):
         for p in registry.all_providers():
-            site_prefs.sync_config_file(p.name, p.use_proxy_by_default, p.use_aria2_by_default)
+            site_prefs.sync_config_file(p.name, p.use_proxy_by_default)
 
     def list_sites(self):
         out = []
         for p in registry.all_providers():
             override = site_prefs.get_override(p.name)
             effective = p.use_proxy_by_default if override is None else override
-            aria2_override = site_prefs.get_aria2_override(p.name)
-            aria2_effective = p.use_aria2_by_default if aria2_override is None else aria2_override
             out.append({
                 "name": p.name,
                 "domains": p.domains,
@@ -349,9 +338,6 @@ class JobManager:
                 "default_use_proxy": p.use_proxy_by_default,
                 "override": override,
                 "effective_use_proxy": effective,
-                "default_use_aria2": p.use_aria2_by_default,
-                "aria2_override": aria2_override,
-                "effective_use_aria2": aria2_effective,
                 "default_max_downloads": p.max_downloads_by_default,
                 "max_downloads": site_prefs.get_max_downloads(p.name),
             })
@@ -367,19 +353,6 @@ class JobManager:
             site_prefs.set_override(name, False)
         elif action == "reset":
             site_prefs.clear_override(name)
-        else:
-            raise ValueError(f"Unknown action: {action}")
-
-    def set_site_aria2(self, name, action):
-        known = {p.name for p in registry.all_providers()}
-        if name not in known:
-            raise ValueError(f"Unknown site: {name}")
-        if action == "enable":
-            site_prefs.set_aria2_override(name, True)
-        elif action == "disable":
-            site_prefs.set_aria2_override(name, False)
-        elif action == "reset":
-            site_prefs.clear_aria2_override(name)
         else:
             raise ValueError(f"Unknown action: {action}")
 
@@ -1098,16 +1071,8 @@ class JobManager:
         # between the original run and this retry.
         Path(item["dest_dir"]).mkdir(parents=True, exist_ok=True)
         wants_proxy = _job_uses_proxy(provider, job.proxy_args())
-        use_aria2 = not wants_proxy and _wants_aria2(provider)
         with job.lock:
             item["mode"] = "proxy" if wants_proxy else "direct"
-            # aria2 has no way to hop proxies mid-download, so the
-            # proxy-rotation path stays on plain `requests` (see
-            # core/downloader.py); the no-proxy path gets aria2
-            # unless the site opted out (use_aria2_by_default=False,
-            # e.g. Bunkr -- see sites/bunkr.py), in which case it's
-            # also plain `requests`, just single-connection/no-pool.
-            item["engine"] = "aria2" if use_aria2 else "requests"
         proxy_pool = self._ensure_proxy_pool(job) if wants_proxy else None
         self._persist()
 
@@ -1136,9 +1101,8 @@ class JobManager:
             if proxy_pool is not None:
                 return download_file(provider, item["file_id"], proxy_pool, item["dest_dir"], job.speed, name,
                                      progress_cb=cb, cancel_event=job.cancel_event)
-            engine = download_direct if use_aria2 else download_direct_requests
-            return engine(provider, item["file_id"], item["dest_dir"], name,
-                          progress_cb=cb, cancel_event=job.cancel_event)
+            return download_direct(provider, item["file_id"], item["dest_dir"], name,
+                                   progress_cb=cb, cancel_event=job.cancel_event)
 
         if wants_proxy and proxy_pool is None:
             # site/job wanted a proxy but none are available — don't
@@ -1202,6 +1166,8 @@ class JobManager:
         def cb(status, **info):
             with job.lock:
                 item["phase"] = status
+                if status in ("downloading", "done"):
+                    item["message"] = None  # why it was waiting, if it was
                 if info.get("attempt"):
                     item["attempt"] = info["attempt"]
                 if info.get("filename"):
@@ -1222,7 +1188,6 @@ class JobManager:
         """`folder_id`: the remote folder it's listed in. `replace`: path of
         the file on disk to download again, see redownload_files()."""
         wants_proxy = provider.use_proxy_by_default
-        engine = "requests" if wants_proxy else ("aria2" if _wants_aria2(provider) else "requests")
         item = {
             "provider": provider,
             "site": provider.name,
@@ -1232,7 +1197,6 @@ class JobManager:
             "dest_dir": str(dest_dir),
             "status": "queued",
             "mode": "proxy" if wants_proxy else "direct",
-            "engine": engine,
             "phase": None,
             "bytes_done": 0,
             "total": 0,

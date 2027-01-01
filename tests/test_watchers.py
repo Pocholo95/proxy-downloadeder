@@ -82,7 +82,7 @@ def test_two_links_share_a_folder_without_repeating_or_losing_files(watch, monke
         fetched.append(file_id)
         progress_cb("done", filename=hint, path=str(path))
         return True, None
-    monkeypatch.setattr("proxy_downloader.webui.jobs.download_direct_requests", fake)
+    monkeypatch.setattr("proxy_downloader.webui.jobs.download_direct", fake)
     m = watch()
 
     def check(wid):

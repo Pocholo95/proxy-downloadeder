@@ -34,7 +34,6 @@ def downloads(monkeypatch):
         return True, None
 
     monkeypatch.setattr(jobs, "download_direct", fake)
-    monkeypatch.setattr(jobs, "download_direct_requests", fake)
     return seen
 
 

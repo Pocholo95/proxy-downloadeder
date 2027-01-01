@@ -3,7 +3,7 @@
 Each download joins the limiter and gets a share of the limit. One that can't
 use up its share (a slow server) leaves the rest to the others, so the total
 stays near the limit whatever is running. The Python downloads wait inside
-Share.used(); aria2 is told its share over RPC (see aria2.py, torrent.py).
+Share.used(); torrents tell aria2 its share over RPC (see torrent.py).
 """
 import threading
 import time

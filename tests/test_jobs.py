@@ -104,7 +104,6 @@ def test_downloads_at_once_respect_the_total_and_each_site(make_manager, monkeyp
         running.remove(provider.name)
         return True, None
     monkeypatch.setattr(jobs, "download_direct", fake)
-    monkeypatch.setattr(jobs, "download_direct_requests", fake)
     gofile = jobs.registry.get("gofile")
     monkeypatch.setattr(gofile, "resolve_folder", lambda _: [(f"g{i}", f"{i}.jpg") for i in range(5)])
     m = make_manager()
@@ -132,7 +131,7 @@ def test_same_name_from_two_links_is_not_overwritten(make_manager, monkeypatch, 
         names.append(hint or "video.mp4")
         gate.wait(5)
         return True, None
-    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    monkeypatch.setattr(jobs, "download_direct", fake)
     m = make_manager()
     m.set_site_max_downloads("bunkr", 2)
     made = [m.create_job("file", FILE), m.create_job("file", FILE + "2")]
@@ -148,7 +147,7 @@ def test_missing_file_can_be_queued_while_the_job_runs(make_manager, monkeypatch
     def fake(provider, file_id, dest, hint, progress_cb=None, cancel_event=None):
         gate.wait(5)
         return outcome[file_id]
-    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    monkeypatch.setattr(jobs, "download_direct", fake)
     monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [("f1", "uno.jpg"), ("f2", "dos.jpg")])
     m = make_manager()
     jobs.download_history.record(m.state_dir, "bunkr", "f1", m.base_output_dir / "perdido.jpg")
@@ -192,7 +191,7 @@ def test_corrupt_files_are_replaced_by_link_or_name(make_manager, monkeypatch, b
         new.write_text(f"bueno {file_id}")
         progress_cb("done", filename=hint, path=str(new))
         return True, None
-    monkeypatch.setattr(jobs, "download_direct_requests", fake)
+    monkeypatch.setattr(jobs, "download_direct", fake)
     monkeypatch.setattr(bunkr, "resolve_folder", lambda _: [("f1", "uno.jpg"), ("nuevo", "dos.jpg")])
     m = make_manager()
     folder = m.base_output_dir / "album"

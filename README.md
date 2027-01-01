@@ -15,7 +15,7 @@ proxy_downloader/
   core/
     base.py                  SiteProvider — la interfaz que implementa cada sitio
     downloader.py             motor de descarga genérico (resume, velocidad, integridad)
-    aria2.py                   wrapper del binario aria2c (descargas sin rotación de proxy)
+    aria2.py                   conexión con el binario aria2c (solo torrents)
     registry.py                registro de sitios + auto-detección por dominio
   sites/
     pixeldrain.py             sitio con URL de descarga estable (caso simple)
@@ -152,22 +152,10 @@ descarta y rota al siguiente. Sin proxy (`--no-proxy`, o un sitio con
 `use_proxy_by_default = False`) no hay a qué rotar, así que este chequeo no
 corre.
 
-Ese mismo camino sin proxy es el que usa [aria2](https://aria2.github.io/)
-como motor de descarga real (`proxy_downloader/core/aria2.py`) en vez de
-una sola conexión `requests` — resume, verificación de integridad y
-descarga por múltiples conexiones simultáneas, todo maneja aria2 solo
-(control file `.aria2` al lado del `.part`, nada que este proyecto tenga
-que llevar la cuenta a mano). El camino **con** proxy (`download_file`) se
-queda en `requests`, porque aria2 no tiene forma de saltar a otro proxy a
-mitad de una descarga como sí hace la rotación por velocidad de este
-proyecto — por eso "aria2 en todo lo que se pueda, menos donde hay que
-rotar proxy". Mismo motor para el endpoint de la extensión de video
-(nunca usa proxy) y, como downloader externo de yt-dlp, para la pestaña
-"Video (yt-dlp)" cuando el modo de proxy es "Auto" o "Sin proxy" (con
-"Forzar proxy" yt-dlp vuelve a su downloader nativo, ya que aria2 tampoco
-puede rotar ahí). Requiere el binario `aria2c` (ya viene en el
-`Dockerfile`; para correr la CLI local hace falta instalarlo aparte,
-p. ej. `apt install aria2` / `brew install aria2`).
+Sin proxy se baja con una sola conexión por archivo (`requests`), con
+reanudación y verificación, igual que lo que llega de la extensión. Los videos
+los baja yt-dlp. [aria2](https://aria2.github.io/) se usa solo para torrents:
+ya viene en el `Dockerfile`, y la CLI no lo necesita.
 
 Hay tres niveles, de más a menos prioridad:
 
@@ -314,8 +302,7 @@ propia cola.
 
 En **Ajustes** también se pone una velocidad máxima de bajada, en total. Se
 reparte entre todo lo que esté bajando (sitios, extensión, videos y torrents):
-lo que uno no aprovecha queda para los demás. Se aplica al momento, salvo a un
-video que ya estaba bajando sin límite. No alcanza a los streams HLS/DASH de
+lo que uno no aprovecha queda para los demás. Se aplica al momento. No alcanza a los streams HLS/DASH de
 la extensión, que baja ffmpeg, ni a las subidas.
 
 El historial de trabajos (con su log) se persiste en `state/jobs.json`, así

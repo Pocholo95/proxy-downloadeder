@@ -1,4 +1,4 @@
-"""BitTorrent through the same `aria2c` binary aria2.py uses for HTTP.
+"""BitTorrent through the `aria2c` binary (see aria2.py).
 
 A magnet link carries no file list, so it's a two-step job: fetch_metadata()
 turns it into a .torrent, parse() reads name/size/files from it, download()

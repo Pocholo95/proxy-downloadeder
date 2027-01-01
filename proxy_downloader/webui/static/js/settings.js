@@ -36,7 +36,7 @@ const limitsForm = document.getElementById("torrent-limits");
 
 function choice(site, kind, value, fallback, on, off) {
   const current = value === null ? "reset" : value ? "enable" : "disable";
-  return html`<select data-site="${site}" data-kind="${kind}" data-ctl="${current}" aria-label="${kind === "proxy" ? "Conexión" : "Descarga directa"} de ${site}">
+  return html`<select data-site="${site}" data-kind="${kind}" data-ctl="${current}" aria-label="Conexión de ${site}">
     ${[["reset", `Automático (${(fallback ? on : off).toLowerCase()})`], ["enable", on], ["disable", off]].map(([v, text]) =>
       html`<option value="${v}" ${v === current ? "selected" : ""}>${text}</option>`)}</select>`;
 }
@@ -46,7 +46,6 @@ async function loadSites() {
     patch(siteEl, html`<ul class="tasks">${sites.map((s) => html`<li class="task setting" data-key="${s.name}">
       <div class="task-main"><div class="task-name">${s.name}</div><div class="facts"><span>${s.domains.join(", ")}</span></div></div>
       <label class="field"><span>Conexión</span>${choice(s.name, "proxy", s.override, s.default_use_proxy, "Con proxy", "Directa")}</label>
-      <label class="field"><span>Descarga directa</span>${choice(s.name, "aria2", s.aria2_override, s.default_use_aria2, "Varias conexiones (aria2)", "Una conexión")}</label>
       <label class="field"><span>A la vez</span><input type="number" min="1" max="20" data-site="${s.name}" data-kind="max-downloads" data-ctl="${s.max_downloads ?? ""}"
         value="${s.max_downloads ?? ""}" placeholder="Auto (${s.default_max_downloads})" aria-label="Archivos a la vez de ${s.name}"></label></li>`)}</ul>`);
   });

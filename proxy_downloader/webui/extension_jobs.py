@@ -19,10 +19,13 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 
-from ..core import aria2
+from ..core.downloader import download_direct
+from ..ui import console
 from ..utils import sanitize_filename
 from . import video_optimize
+from .jobs import _JobLogWriter
 
 TERMINAL_STATUSES = {"done", "done_with_errors", "error", "cancelled"}
 INFLIGHT_STATUSES = {"queued", "downloading"}
@@ -258,10 +261,10 @@ class ExtensionJobManager:
         out_dir = Path(output_dir).expanduser() if output_dir else self.base_output_dir
         job_id = uuid.uuid4().hex[:12]
         job = ExtensionJob(job_id, page_url or url, str(out_dir))
-        # aria2 can't remux an HLS/DASH manifest itself, so those go through
+        # An HLS/DASH manifest has to be remuxed, so those go through
         # ffmpeg instead -- known up front from the URL alone, no need to
         # wait until the download actually starts to show which one it'll be.
-        engine = "ffmpeg" if url.split("?")[0].lower().endswith(_HLS_DASH_EXTS) else "aria2"
+        engine = "ffmpeg" if url.split("?")[0].lower().endswith(_HLS_DASH_EXTS) else "direct"
         job.items = [{
             "url": url, "headers": dict(headers or {}),
             "filename": filename or _pick_filename(url, page_title, f"{job_id}.mp4"),
@@ -400,31 +403,33 @@ class ExtensionJobManager:
         if is_hls:
             return self._download_via_ffmpeg(job, item, url, headers, dest)
 
-        tmp = dest.with_suffix(dest.suffix + ".part")
+        failure = [None]
 
-        def on_progress(done, total, speed_kb):
+        def on_progress(status, **info):
+            failure[0] = info.get("message")
             with job.lock:
-                item["bytes_done"] = done
-                if total:
-                    item["total"] = total
-                item["speed_kb"] = speed_kb
+                item["message"] = info.get("message") if status == "retry" else None
+                item["bytes_done"] = info.get("bytes_done", item["bytes_done"])
+                item["total"] = info.get("total") or item["total"]
+                item["speed_kb"] = info.get("speed_kb", 0)
             now = time.time()
             if now - last_persist[0] > 1:
                 last_persist[0] = now
                 self._persist()
 
-        # This endpoint never uses a proxy (the userscript sends the URL
-        # your own real browser already loaded it from), so it's always a
-        # candidate for aria2's resumable, multi-connection fetch -- same
-        # engine as the no-proxy SiteProvider path in core/downloader.py.
-        status, msg = aria2.fetch(url, tmp, headers=headers, on_progress=on_progress,
-                                   cancel_event=job.cancel_event)
-        if status == "cancelled":
+        # Never through a proxy: the userscript sends the URL your own real
+        # browser already loaded it from. Compressed, the sizes wouldn't match.
+        headers = {**{k: v for k, v in headers.items() if k.lower() not in ("accept-encoding", "range")},
+                   "Accept-Encoding": "identity"}
+        link = SimpleNamespace(download_url=lambda _: url, request_headers=lambda _: headers,
+                               expected_hash=lambda _: None, postprocess=lambda *_: True)
+        with console.redirect(_JobLogWriter(SimpleNamespace(_append_log=job._log))):
+            ok, code = download_direct(link, url, job.output_dir, dest.name,
+                                       progress_cb=on_progress, cancel_event=job.cancel_event)
+        if code == "cancelled":
             raise RuntimeError("Cancelado")
-        if status != "done":
-            raise RuntimeError(msg or "aria2: fallo desconocido")
-
-        tmp.replace(dest)
+        if not ok:
+            raise RuntimeError(failure[0] or "No se pudo descargar")
         return dest
 
     def _download_via_ffmpeg(self, job, item, url, headers, dest):
@@ -438,7 +443,7 @@ class ExtensionJobManager:
         # -progress pipe:1 makes ffmpeg emit machine-readable key=value
         # progress lines (total_size=..., speed=...) on stdout instead of
         # its normal human-readable stats on stderr -- lets this report
-        # live bytes_done the same way the aria2 path above does, and
+        # live bytes_done the same way the direct path above does, and
         # having a real subprocess handle (Popen, not run()) is what makes
         # cancellation possible at all: a plain subprocess.run() call blocks
         # until ffmpeg finishes on its own with no way to interrupt it, so
