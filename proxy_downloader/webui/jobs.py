@@ -565,6 +565,22 @@ class JobManager:
         mark = hashlib.sha1(f"{item['site']}:{item['file_id']}".encode()).hexdigest()[:6]
         return sanitize_filename(f"{path.stem[:110]} (nuevo {mark}){path.suffix}")
 
+    def unfinished(self):
+        """(folder, file name) of everything that is downloading or waiting,
+        paused and held jobs included. Without a name when it isn't known yet."""
+        out = []
+        for job in self.list_jobs():
+            with job.lock:
+                if job.status in TERMINAL_STATUSES:
+                    continue
+                if not job.items:
+                    out.append((job.output_dir, None))
+                for it in job.items:
+                    if it["status"] in ("queued", "running"):
+                        name = self._new_name(it) if it.get("replace") else it["hint_name"] or it["filename"]
+                        out.append((it["dest_dir"], name and sanitize_filename(name)))
+        return out
+
     def _find_by_name(self, item):
         """The link of an item didn't work: looks for a file with its name in
         the folders it may have come from. Points the item at it and returns

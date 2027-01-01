@@ -460,6 +460,34 @@ def api_delete_file():
     return jsonify({"ok": True})
 
 
+def _partial_in_use():
+    """Tells whether a download that is going on or waiting needs that file."""
+    jobs = [job for m in (ytdlp_manager, extension_manager) for job in m.list_jobs()
+            if job.status not in ("done", "done_with_errors", "error", "cancelled")]
+    needed = manager.unfinished() + [(job.output_dir, None) for job in jobs]  # those don't tell their files
+    norm = lambda *parts: os.path.normcase(os.path.normpath(os.path.join(*map(str, parts))))
+    folders = {norm(folder) for folder, name in needed if not name}
+    files = {norm(folder, name) for folder, name in needed if name}
+    return lambda path: norm(path.parent) in folders or norm(path.parent, files_api.partial_of(path.name)) in files
+
+
+@app.route("/api/files/partials", methods=["GET", "DELETE"])
+def api_partials():
+    """What unfinished downloads left in a folder and its subfolders.
+    DELETE {"path", "files": [...]}: only those, and only if still unused."""
+    try:
+        if request.method == "DELETE":
+            data = request.get_json(silent=True) or {}
+            return jsonify({"deleted": files_api.delete_partials(OUTPUT_DIR, data.get("path", ""),
+                                                                 data.get("files") or [], _partial_in_use())})
+        found, in_use = files_api.find_partials(OUTPUT_DIR, request.args.get("path", ""), _partial_in_use())
+    except files_api.UnsafePath:
+        return jsonify({"error": "invalid path"}), 400
+    except (FileNotFoundError, NotADirectoryError):
+        return jsonify({"error": "not found"}), 404
+    return jsonify({"files": found, "in_use": in_use})
+
+
 @app.post("/api/files/rename")
 def api_rename_file():
     data = request.get_json(silent=True) or {}

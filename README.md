@@ -313,7 +313,11 @@ que los videos. Lo de la extensión y las subidas sí queda como "interrumpido".
 Para apagar sin cortar nada, **Pausar cola** en Descargas termina los archivos
 que están bajando y no empieza ninguno más (tampoco videos ni torrents) hasta
 darle a **Continuar**, aunque se reinicie. Los torrents que ya estaban activos
-siguen. Desde cada trabajo podés:
+siguen. En Archivos, **Eliminar incompletos** borra lo que dejaron las descargas que no
+terminaron, en esa carpeta y sus subcarpetas. No toca lo que alguna descarga
+todavía va a usar.
+
+Desde cada trabajo podés:
 **cancelar** uno que está corriendo (deja el `.part` en disco, listo para
 resumir), **reintentar** solo los archivos que fallaron/se cancelaron (arranca
 desde donde quedó el `.part`, no de cero), y **borrarlo** del historial una

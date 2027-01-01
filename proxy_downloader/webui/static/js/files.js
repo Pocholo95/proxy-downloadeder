@@ -133,6 +133,7 @@ function draw() {
     ${cut.size ? html`<button type="button" class="btn small primary" data-act="paste">Pegar ${cut.size}</button>` : ""}
     <button type="button" class="btn small" data-act="mkdir">${icon("plus")}Nueva carpeta</button>
     <button type="button" class="btn small" data-act="duplicates">${icon("copies")}Buscar duplicados</button>
+    <button type="button" class="btn small" data-act="partials">${icon("trash")}Eliminar incompletos</button>
     <button type="button" class="btn small" data-act="sort-menu">${icon("sort")}${SORTS[sort.key]}</button>
     <button type="button" class="icon-btn" data-act="view" title="${view === "grid" ? "Ver como lista" : "Ver como cuadrícula"}" aria-label="${view === "grid" ? "Ver como lista" : "Ver como cuadrícula"}">${icon(view === "grid" ? "rows" : "grid")}</button>
     ${iconBtn("refresh", "retry", "Actualizar")}`);
@@ -238,6 +239,30 @@ async function removePaths(paths) {
   if (await confirmDialog("Borrar del disco", `Se va a borrar ${what} para siempre. No se puede deshacer.`, "Borrar", true)) {
     await each(paths, (p) => del("/api/files", { path: p }), "Borrado");
   }
+}
+
+// Leftovers of downloads that failed or were cancelled, here and below.
+async function removePartials() {
+  const where = path;
+  await attempt(async () => {
+    const { files, in_use: inUse } = await api(`/api/files/partials?path=${encodeURIComponent(where)}`);
+    const kept = inUse ? ` ${inUse === 1 ? "Hay 1 que sigue" : `Hay ${inUse} que siguen`} en uso por tus descargas: no se ${inUse === 1 ? "toca" : "tocan"}.` : "";
+    if (!files.length) return toast(`No hay incompletos para eliminar aquí ni en las subcarpetas.${kept}`);
+    const total = files.reduce((n, f) => n + f.size, 0);
+    const dlg = openDialog("Eliminar incompletos", html`
+      <p>${files.length === 1 ? "Se va a borrar 1 archivo" : `Se van a borrar ${files.length} archivos`} (${bytes(total)}) de descargas que no terminaron, en ${where ? `"${base(where)}"` : "Descargas"} y sus subcarpetas. Si después reintentas alguna, empieza de cero.${kept}</p>
+      <ul class="partials">${files.slice(0, 200).map((f) => html`<li><span>${where ? f.path.slice(where.length + 1) : f.path}</span><span class="muted">${bytes(f.size)}</span></li>`)}</ul>
+      ${files.length > 200 ? html`<p class="muted">Y ${files.length - 200} más.</p>` : ""}
+      <footer><button type="button" class="btn" data-close>Volver</button><button type="submit" value="ok" class="btn danger">Eliminar</button></footer>`);
+    dlg.addEventListener("close", () => {
+      if (dlg.returnValue !== "ok") return;
+      attempt(async () => {
+        const { deleted } = await del("/api/files/partials", { path: where, files: files.map((f) => f.path) });
+        toast(`${plural(deleted, "incompleto eliminado", "incompletos eliminados")}`);
+        load();
+      });
+    });
+  });
 }
 
 async function movePaths(paths) {
@@ -513,6 +538,7 @@ onAct(root, {
   up: () => { location.hash = filesHref(parentDir(path)); },
   branch(btn) { const p = btn.dataset.to; if (!treeOpen.delete(p)) { treeOpen.add(p); loadTree(); } drawTree(); },
   mkdir, paste: () => paste(),
+  partials: removePartials,
   duplicates: () => openDuplicates(path, () => { load(); loadTree(); }),
   refresh: () => { load(); loadTree(); },
   view() { view = view === "grid" ? "list" : "grid"; localStorage.setItem("files-view", view); draw(); },

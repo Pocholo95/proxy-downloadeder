@@ -8,6 +8,7 @@ from ever touching anything outside the mounted downloads volume.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +32,11 @@ MAX_SEARCH_RESULTS = 300
 # Each one runs ffmpeg and holds one of the server's few threads.
 _thumb_slots = threading.BoundedSemaphore(3)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+
+
+# What an unfinished download leaves behind: ours, yt-dlp's (with its pieces
+# and its notes) and the control file aria2 kept next to a .part.
+_PARTIAL_RE = re.compile(r"\.(part|part\.aria2|part-Frag\d+(\.part)?|ytdl)$")
 
 
 class UnsafePath(ValueError):
@@ -224,6 +230,48 @@ def list_dir(root, rel):
         entries.append(entry)
     rel_norm = "" if target == root else target.relative_to(root).as_posix()
     return rel_norm, entries
+
+
+def partial_of(name):
+    """The name the file will have once it's finished."""
+    return _PARTIAL_RE.sub("", name)
+
+
+def find_partials(root, rel, in_use):
+    """Unfinished files at `rel` and below it that no download is going to
+    continue. `in_use(path)` says which ones are still needed. Returns
+    ([{path, size}], how many are in use)."""
+    target = safe_path(root, rel)
+    if not target.is_dir():
+        raise NotADirectoryError(str(target))
+    base = Path(root).resolve()
+    found, kept = [], 0
+    for folder, dirs, names in os.walk(target):
+        dirs.sort(key=str.lower)
+        for name in sorted(names, key=str.lower):
+            if not _PARTIAL_RE.search(name):
+                continue
+            path = Path(folder, name)
+            inside = path.relative_to(base)
+            if in_use(Path(root, inside)):
+                kept += 1
+                continue
+            try:
+                found.append({"path": inside.as_posix(), "size": path.stat().st_size})
+            except OSError:
+                continue  # gone meanwhile
+    return found, kept
+
+
+def delete_partials(root, rel, paths, in_use):
+    """Deletes those of `paths` that are still unfinished and unused. Returns
+    how many."""
+    wanted, deleted = set(paths), 0
+    for entry in find_partials(root, rel, in_use)[0]:
+        if entry["path"] in wanted:
+            safe_path(root, entry["path"]).unlink(missing_ok=True)
+            deleted += 1
+    return deleted
 
 
 def delete_path(root, rel):

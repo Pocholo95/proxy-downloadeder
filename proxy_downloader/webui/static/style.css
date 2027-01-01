@@ -182,8 +182,9 @@ main:has(> #view-archivos:not([hidden])) { max-width: 1440px; }
 .fx-branch a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-main { min-width: 0; }
 .fx-bar { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 10px; }
-.fx-tools { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.fx-tools input { flex: 1; min-width: 120px; }
+.fx-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.fx-tools input { flex: 1; min-width: 220px; }
+.fx-tools .acts { flex: 0 1 auto; flex-wrap: wrap; }
 .fx-list { min-height: 45vh; }
 .fx-note { padding: 14px; }
 .fx-head, .fx-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) 110px 100px 170px 34px; align-items: center; gap: 12px; padding: 0 10px; }
@@ -306,6 +307,10 @@ legend { padding: 0; margin-bottom: 8px; color: var(--muted); font-size: .9rem; 
   .dup-item .task-main { flex-basis: 100%; order: 1; }
 }
 .rename-preview { max-height: 30vh; overflow-y: auto; }
+.partials { max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.partials li { display: flex; justify-content: space-between; gap: 14px; padding: 6px 0; }
+.partials li span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.partials li .muted { flex: none; }
 .rename-preview li { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 6px 0; overflow-wrap: anywhere; }
 .torrent-add { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
 .folder-btn { flex: 1; justify-content: flex-start; min-width: 0; background: var(--bg); }
